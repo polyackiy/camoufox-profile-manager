@@ -41,6 +41,7 @@ from camoufox_pm.api.routes import (
 )
 from camoufox_pm.config import get_settings
 from camoufox_pm.core.backups import ProfileBackupManager
+from camoufox_pm.core.browser_session import _drain_cleanup
 from camoufox_pm.core.database import StorageManager
 from camoufox_pm.core.maintenance import MaintenanceBlocked, MaintenanceGate
 from camoufox_pm.core.profile_manager import ProfileManager
@@ -118,25 +119,35 @@ async def lifespan(app: FastAPI):
         # This also runs when startup fails, so a failed desktop launch leaves
         # neither a heartbeat nor a recovery task holding the database open.
         logger.info("Shutting down API...")
+        if profile_manager is not None:
+            profile_manager.action_controller.begin_shutdown()
+
+        async def close_runtime() -> None:
+            try:
+                if sync_task is not None:
+                    sync_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await sync_task
+                if backup_task is not None:
+                    backup_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await backup_task
+                if scheduler is not None:
+                    await scheduler.stop()
+            finally:
+                if profile_manager is not None:
+                    # Stop renewal before releasing any of this instance's leases.
+                    try:
+                        await profile_manager.browser_sessions.stop_heartbeat()
+                        await profile_manager.browser_sessions.close_all()
+                    except Exception as exc:
+                        logger.warning(f"Failed to close browsers on shutdown: {exc}")
+                    finally:
+                        await profile_manager.action_controller.shutdown()
+                    await profile_manager.release_all_leases()
+
         try:
-            if sync_task is not None:
-                sync_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await sync_task
-            if backup_task is not None:
-                backup_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await backup_task
-            if scheduler is not None:
-                await scheduler.stop()
-            if profile_manager is not None:
-                # Stop renewal before releasing any of this instance's leases.
-                await profile_manager.browser_sessions.stop_heartbeat()
-                try:
-                    await profile_manager.browser_sessions.close_all()
-                except Exception as exc:
-                    logger.warning(f"Failed to close browsers on shutdown: {exc}")
-                await profile_manager.release_all_leases()
+            await _drain_cleanup(asyncio.create_task(close_runtime(), name="close-profile-runtime"))
         finally:
             sync.set_sync_runtime_factory(None)
             sync.set_sync_directory(None)
