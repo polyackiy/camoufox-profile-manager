@@ -17,6 +17,13 @@
     node.isContentEditable || (node instanceof HTMLLabelElement && node.control)
   );
 
+  function hasSensitiveAncestor(hit) {
+    for (let node = hit; node; node = node.parentElement) {
+      if (sensitive(node)) return true;
+    }
+    return false;
+  }
+
   function capturePoint(event, path) {
     if (!generation || stopped || !event.isTrusted || event.ctrlKey || event.altKey ||
         event.metaKey || event.shiftKey || path.some(sensitive)) return null;
@@ -51,11 +58,9 @@
       wheel = null;
       return;
     }
-    for (let node = hit; node; node = node.parentElement) {
-      if (sensitive(node)) {
-        wheel = null;
-        return;
-      }
+    if (hasSensitiveAncestor(hit)) {
+      wheel = null;
+      return;
     }
     wheel.observed = null;
     const movedX = observed[0] - before[0], movedY = observed[1] - before[1];
@@ -86,18 +91,25 @@
         Math.abs(deltaX) > limit || Math.abs(deltaY) > limit ||
         (!deltaX && !deltaY)) return;
     const hit = document.elementFromPoint(point.x, point.y);
-    const target = wheelHitCanBeReviewed(hit) && path.includes(hit)
+    const target = wheelHitCanBeReviewed(hit) && !hasSensitiveAncestor(hit)
       ? wheelTarget(hit, deltaX, deltaY, {allowMissingAxis: true}) : null;
-    if (!target) {
+    const now = performance.now();
+    const continuing = target && wheel && !wheel.event.defaultPrevented && wheel.until > now &&
+      wheel.target === target && wheel.mode === mode &&
+      wheel.point.x === point.x && wheel.point.y === point.y && wheel.point.width === point.width &&
+      wheel.point.height === point.height && Math.sign(wheel.deltaX) === Math.sign(deltaX) &&
+      Math.sign(wheel.deltaY) === Math.sign(deltaY);
+    // Firefox can retain the original child as the wheel target while a list
+    // moves under a stationary cursor. Only continue inside the same scroller.
+    const eventHit = path.find(node => node instanceof HTMLElement);
+    const sameLatchedRegion = continuing && path.includes(target) &&
+      wheelTarget(eventHit, deltaX, deltaY, {allowMissingAxis: true}) === target;
+    if (!target || (!path.includes(hit) && !sameLatchedRegion)) {
       flushWheel();
       wheel = null;
       return;
     }
-    const now = performance.now();
-    if (wheel && !wheel.event.defaultPrevented && wheel.until > now && wheel.target === target && wheel.mode === mode &&
-        wheel.point.x === point.x && wheel.point.y === point.y && wheel.point.width === point.width &&
-        wheel.point.height === point.height && Math.sign(wheel.deltaX) === Math.sign(deltaX) &&
-        Math.sign(wheel.deltaY) === Math.sign(deltaY)) {
+    if (continuing) {
       wheel.event = event;
       wheel.until = now + WHEEL_WINDOW_MS;
       return;

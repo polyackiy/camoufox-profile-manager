@@ -99,9 +99,10 @@ On Windows, set the three environment variables in PowerShell first and use
 `cpm-capture-host.exe` as the executable. Run in the real desktop session on
 Linux so input arrives from the physical device.
 
-1. Wait for the two disposable windows titled **LEADER** and **FOLLOWER**. Hold
-   the pointer over the blue scroll region in **LEADER**.
-2. Follow the prompts on that page. Scroll down slowly. For a trackpad, make
+1. Wait for the two disposable windows titled **LEADER** and **FOLLOWER**. Click
+   **Start test** in **LEADER** and keep the pointer over its blue scroll region.
+2. Follow the prompts on that page. Start with one or two mouse wheel notches
+   or a short, slow trackpad gesture. For a trackpad, make
    one quick downward gesture and let the momentum finish. Then scroll up.
    After each prompt, let the movement settle and wait for the next one.
 3. When **Stopped** appears, scroll down once more. The leader should move and

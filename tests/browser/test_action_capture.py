@@ -25,7 +25,8 @@ ADD_SCROLL_REGION = """() => {
     region.id = 'scroll-region';
     region.style = 'position:fixed;left:380px;top:230px;width:230px;height:130px;' +
       'overflow:auto;scrollbar-width:none';
-    region.innerHTML = '<em style="display:block;height:1400px">Ordinary page region</em>';
+    region.innerHTML = Array.from({length: 28}, (_, i) =>
+      `<em style="display:block;height:50px">Ordinary page region · ${i + 1}</em>`).join('');
     region.addEventListener('scroll', () => {region.dataset.movedAt = String(performance.now());});
     document.body.appendChild(region);
 }"""
@@ -229,7 +230,8 @@ async def label_physical_window(page, role):
             heading.textContent = role;
             const prompt = document.createElement('p');
             prompt.id = 'scroll-prompt';
-            prompt.textContent = role === 'LEADER' ? 'Wait for the prompt.' : 'Watch this window.';
+            prompt.textContent = role === 'LEADER'
+                ? 'Wait for the Start test button.' : 'Watch this window. Use the wheel in LEADER only.';
             document.querySelector('#go').remove();
             document.body.prepend(heading, prompt);
             document.body.style.minHeight = '2300px';
@@ -248,14 +250,33 @@ async def label_physical_window(page, role):
             }, true);
             Object.assign(region.style, {
                 left: '32px', top: '220px', width: '450px', height: '230px',
-                outline: 'solid 3px #145cac', background: '#eaf3ff',
+                outline: role === 'LEADER' ? 'solid 3px #145cac' : 'solid 3px #92400e',
+                background: role === 'LEADER' ? '#eaf3ff' : '#fef3c7',
             });
-            region.innerHTML = Array.from({length: 70}, (_, i) =>
+            region.innerHTML = Array.from({length: 200}, (_, i) =>
                 `<em style="display:block;padding:18px;border-bottom:1px solid #aeb9ca">
                  Scroll here · ${i + 1}</em>`).join('');
         }""",
         role,
     )
+
+
+async def confirm_physical_leader(page):
+    await page.bring_to_front()
+    await page.evaluate("""() => {
+        const start = document.createElement('button');
+        start.id = 'start-physical';
+        start.textContent = 'Start test / Начать проверку';
+        start.style.cssText = 'padding:12px 20px; font-size:18px';
+        start.addEventListener('click', (event) => {
+            if (!event.isTrusted) return;
+            document.body.dataset.physicalReady = '1';
+            start.remove();
+        });
+        document.body.insertBefore(start, document.querySelector('#scroll-region'));
+    }""")
+    print("Click Start test in LEADER before using the wheel.", flush=True)
+    await page.wait_for_function("document.body.dataset.physicalReady === '1'", timeout=35_000)
 
 
 async def observe_physical_scroll(page, prompt, direction):
@@ -277,10 +298,9 @@ async def observe_physical_scroll(page, prompt, direction):
 
 
 async def exercise_physical_scroll(source, target, status):
-    await source.bring_to_front()
     for page in (source, target):
         assert await page.evaluate("document.scrollingElement.scrollHeight > innerHeight")
-    steps = [("Scroll down slowly in the blue area, then wait.", 1)]
+    steps = [("Scroll down a little in the blue area, then stop and wait.", 1)]
     if PHYSICAL_DEVICE == "trackpad":
         steps.append(
             (
@@ -431,16 +451,18 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
     image = Path(host).resolve(strict=True)
     monkeypatch.setattr(action_sync_service, "_console_host", lambda _root: (image, image))
     launch = ProfileManager._launch_browser
+    physical = scenario == "physical"
 
     async def launch_offline(self, *args, overrides=None, **kwargs):
         public = offline_launch({"geoip": True, **(overrides or {})})
-        public["viewport"] = {"width": 900, "height": 700}
+        public["viewport"] = (
+            {"width": 650, "height": 570} if physical else {"width": 900, "height": 700}
+        )
         public["humanize"] = False
         return await launch(self, *args, overrides=public, **kwargs)
 
     monkeypatch.setattr(ProfileManager, "_launch_browser", launch_offline)
     manager = profile_manager
-    physical = scenario == "physical"
     evidence = CaptureArchiveEvidence()
     if scenario == "recovery":
         read_event = CaptureChannel.read_event
@@ -490,7 +512,12 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
         await source.locator("#go").click()
         await target.wait_for_function("document.body.dataset.clicks === '1'", timeout=8_000)
         await source.mouse.move(400, 270)
-        await source.mouse.wheel(2 if scenario == "controller" else 0, 100)
+        if scenario == "controller":
+            for _ in range(12):
+                await source.mouse.wheel(2, 37)
+                await asyncio.sleep(0.018)
+        else:
+            await source.mouse.wheel(0, 100)
         await source.wait_for_function(SCROLL_REGION_SETTLED, timeout=8_000)
         position = await source.evaluate(SCROLL_REGION_POSITION)
         assert position > 0
@@ -543,6 +570,8 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
             review = await asyncio.wait_for(phase("paused"), 20)
             assert review.binding is not None and review.binding.origin == origin
             assert await target.locator("body").get_attribute("data-clicks") == "0"
+            if physical:
+                await confirm_physical_leader(source)
             assert await controller.start(actor, session_hash, session_id, binding=review.binding)
             await asyncio.wait_for(phase("running"), 10)
             if physical:
