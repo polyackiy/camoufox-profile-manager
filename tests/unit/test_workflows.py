@@ -609,6 +609,57 @@ async def test_browser_startup_failure_exposes_only_fixed_code_and_releases_leas
     assert not runtime.manager.browser_sessions.active_sessions
 
 
+@pytest.mark.parametrize(
+    ("status", "reason"),
+    [(407, "http_407"), (409, "http_client_error"), (502, "http_server_error")],
+)
+async def test_workflow_http_conflict_exposes_only_fixed_reason(
+    runtime, monkeypatch, status, reason
+):
+    from camoufox_pm.core.workflow_models import WorkflowRunResponse
+
+    original = runtime.manager.browser_sessions.launch
+
+    async def launch(profile_id, options, on_exit=None):
+        session = await original(profile_id, options, on_exit)
+
+        async def visit(*_args, **_kwargs):
+            return SimpleNamespace(status=status)
+
+        session.context.pages = [
+            SimpleNamespace(url=options["args"][1], is_closed=lambda: False, goto=visit)
+        ]
+        return session
+
+    monkeypatch.setattr(runtime.manager.browser_sessions, "launch", launch)
+    run, _ = await start(runtime, await definition(runtime))
+    receipt = WorkflowRunResponse.model_validate(await finished(runtime, run)).targets[0]
+    assert receipt.error_code == "operation_conflict"
+    assert receipt.conflict_reason == reason
+    assert receipt.steps[1].state == "failed"
+    assert not runtime.manager.browser_sessions.active_sessions
+
+
+async def test_closed_marked_tab_reports_guard_without_navigating(runtime, monkeypatch):
+    original = runtime.manager.browser_sessions.launch
+
+    async def launch(profile_id, options, on_exit=None):
+        session = await original(profile_id, options, on_exit)
+        # Present during selection, closed by the time authorization returns.
+        closed = iter([False, True])
+        session.context.pages = [
+            SimpleNamespace(url=options["args"][1], is_closed=lambda: next(closed))
+        ]
+        return session
+
+    monkeypatch.setattr(runtime.manager.browser_sessions, "launch", launch)
+    run, _ = await start(runtime, await definition(runtime))
+    target = (await finished(runtime, run))["targets"][0]
+    assert target["error_code"] == "operation_conflict"
+    assert target["conflict_reason"] == "startup_tab_changed"
+    assert [event[0] for event in runtime.events] == ["launch", "close"]
+
+
 async def test_navigation_conflict_preserves_specific_code_and_closes_owned_session(
     runtime, monkeypatch
 ):

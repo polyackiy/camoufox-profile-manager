@@ -386,6 +386,7 @@ class WorkflowEngine:
                                 ignore_default_args=["about:blank"],
                             )
                         if launched["status"] != "launched":
+                            row["conflict_reason"] = "launch_not_owned"
                             raise WorkflowConflict()
                         owned = self.profiles.browser_sessions.active_sessions[profile_id]
                     else:
@@ -396,6 +397,7 @@ class WorkflowEngine:
                             is not owned
                             or owned is None
                         ):
+                            row["conflict_reason"] = "session_changed"
                             raise WorkflowConflict()
                         if step.action == "navigate":
                             using_startup_tab = False
@@ -415,17 +417,26 @@ class WorkflowEngine:
                             assert page is not None
                             if not await self.authorized(owner, profile_id, session_hash):
                                 raise WorkflowDenied()
-                            if self.profiles.browser_sessions.active_sessions.get(
-                                profile_id
-                            ) is not owned or (
-                                using_startup_tab and (page.is_closed() or page.url != startup_url)
+                            if (
+                                self.profiles.browser_sessions.active_sessions.get(profile_id)
+                                is not owned
                             ):
+                                row["conflict_reason"] = "session_changed"
+                                raise WorkflowConflict()
+                            if using_startup_tab and (page.is_closed() or page.url != startup_url):
+                                row["conflict_reason"] = "startup_tab_changed"
                                 raise WorkflowConflict()
                             response = await asyncio.wait_for(
                                 page.goto(step.url, wait_until="domcontentloaded", timeout=45000),
                                 50,
                             )
                             if response is not None and response.status >= 400:
+                                if response.status == 407:
+                                    row["conflict_reason"] = "http_407"
+                                elif response.status < 500:
+                                    row["conflict_reason"] = "http_client_error"
+                                else:
+                                    row["conflict_reason"] = "http_server_error"
                                 raise WorkflowConflict()
                         elif step.action == "wait":
                             try:

@@ -146,6 +146,16 @@ class WorkflowStepReceipt(BaseModel):
     state: str
 
 
+WorkflowConflictReason = Literal[
+    "launch_not_owned",
+    "session_changed",
+    "startup_tab_changed",
+    "http_407",
+    "http_client_error",
+    "http_server_error",
+]
+
+
 class WorkflowTargetReceipt(BaseModel):
     profile_id: str
     row_version: int
@@ -164,6 +174,7 @@ class WorkflowTargetReceipt(BaseModel):
         ]
         | None
     ) = None
+    conflict_reason: WorkflowConflictReason | None = None
     steps: list[WorkflowStepReceipt]
 
 

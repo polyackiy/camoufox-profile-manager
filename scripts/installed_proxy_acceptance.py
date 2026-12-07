@@ -28,6 +28,7 @@ import threading
 from contextlib import contextmanager
 from importlib.metadata import version
 from pathlib import Path
+from typing import get_args
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -50,6 +51,7 @@ from scripts.installed_sync_acceptance import (
 from tests.support.proxy_protocols import ProxyFixture, certificates
 
 from camoufox_pm.core.operation_diagnostics import validated_diagnostic
+from camoufox_pm.core.workflow_models import WorkflowConflictReason
 
 HEALTH_NAMES = ("api.ipify.org", "checkip.amazonaws.com", "icanhazip.com")
 DNS_NAMES = ("cpm-origin.invalid", *HEALTH_NAMES)
@@ -347,11 +349,20 @@ def verify_profile_creation(device):
     assert not (device.startup_dir / "data").exists()
 
 
-def has_path(events, path):
+def has_path(events, path, *, kind="origin"):
     return any(
-        event[0] == "origin" and urlsplit(event[1].split()[1].decode("ascii")).path == path
+        event[0] == kind and urlsplit(event[1].split()[1].decode("ascii")).path == path
         for event in events
     )
+
+
+def first_http_evidence(events, path):
+    return {
+        "proxy_challenged": has_path(events, path, kind="challenge"),
+        "proxy_accepted": has_path(events, path, kind="request"),
+        "origin_reached": has_path(events, path),
+        "receipt_reached": has_path(events, path.replace("/proof/", "/receipt/")),
+    }
 
 
 def public_version(value):
@@ -531,6 +542,11 @@ def workflow_diagnostics(run):
                 "error_code": (
                     row.get("error_code") if row.get("error_code") in failure_codes else None
                 ),
+                "conflict_reason": (
+                    row.get("conflict_reason")
+                    if row.get("conflict_reason") in get_args(WorkflowConflictReason)
+                    else None
+                ),
                 "steps": [state(step.get("state")) for step in row.get("steps", [])[:12]],
             }
             for row in run.get("targets", [])[:100]
@@ -580,6 +596,9 @@ def workflow_case(device, certs, report):
             def finished():
                 current = device.call(route)
                 report["workflow"] = workflow_diagnostics(current)
+                report["workflow"]["first_http"] = first_http_evidence(
+                    service.snapshot()[0], paths[0]
+                )
                 return current["state"] not in {"queued", "running"}
 
             wait_for(finished, seconds=400)
