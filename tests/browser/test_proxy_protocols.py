@@ -151,3 +151,66 @@ async def test_real_browser_rejects_untrusted_destination_or_proxy(tmp_path, pro
             assert not any(event[0] == "origin" for event in fixture.events)
         finally:
             await close_session(manager, session, profile.id)
+
+
+@pytest.mark.browser
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["native", "fallback"])
+async def test_persistent_socks5_auth_on_the_wire(tmp_path, monkeypatch, route):
+    from camoufox.addons import DefaultAddons
+
+    from camoufox_pm.core import browser_session
+
+    if route == "fallback":
+        # The real browser still has to authenticate through the real relay.
+        # An optional older executable tests actual capability discovery.
+        older = os.environ.get("CPM_TEST_UNVERIFIED_BROWSER")
+        if older:
+            monkeypatch.setenv("CAMOUFOX_EXECUTABLE_PATH", older)
+        else:
+            monkeypatch.setattr(browser_session, "_native_socks_executable", lambda _: None)
+    async with proxy_fixture("socks5", certificates(tmp_path), auth=True) as fixture:
+        profile = Profile(
+            name="Authenticated loopback proxy",
+            browser_settings={"proxy_auth": "native"},
+            proxy=ProxyConfig(
+                type="socks5",
+                server=f"127.0.0.1:{fixture.proxy_port}",
+                username=fixture.username,
+                password=fixture.password,
+            ),
+        )
+        options = {
+            "proxy": profile.proxy.to_camoufox_format(),
+            "proxy_auth": profile.browser_settings.proxy_auth,
+            "user_data_dir": str(tmp_path / "profile"),
+            "persistent_context": True,
+            "passthrough": True,
+            "i_know_what_im_doing": True,
+            "exclude_addons": list(DefaultAddons),
+            "headless": True,
+        }
+        manager = BrowserSessionManager()
+        session = await manager.launch(profile.id, options)
+        try:
+            assert (session.socks_relay is None) == (route == "native")
+            page = await session.context.new_page()
+            url = f"http://cpm-origin.invalid:{fixture.http_port}/native-proof"
+            response = await page.goto(url, timeout=15000)
+            assert (
+                response.status == 200
+                and await page.inner_text("body") == "CPM_PROXY_PROTOCOL_PROOF"
+            )
+            assert ("auth", True) in fixture.events
+            assert ("connect", b"cpm-origin.invalid", fixture.http_port) in fixture.events
+
+            fixture.password = "a-different-fixture-password"
+            with pytest.raises(Error):
+                await page.goto(
+                    f"http://cpm-rejected.invalid:{fixture.http_port}/wrong-password", timeout=10000
+                )
+            assert ("auth", False) in fixture.events
+            assert not any(e[0] == "origin" and b"wrong-password" in e[1] for e in fixture.events)
+        finally:
+            await manager.close(profile.id)
+    assert not fixture.tasks

@@ -155,7 +155,7 @@ class TaskScheduler:
             try:
                 # asyncio.TimeoutError: builtins.TimeoutError only matches it on 3.11+.
                 await asyncio.wait_for(self._stop.wait(), timeout=self.poll_seconds)
-            except asyncio.TimeoutError:  # noqa: UP041 - py310 support
+            except TimeoutError:
                 pass
 
     async def tick(self) -> None:

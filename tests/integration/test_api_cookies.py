@@ -22,7 +22,7 @@ COOKIE = {
 
 @pytest.fixture
 async def cookie_client(client, monkeypatch):
-    monkeypatch.setattr(ct, "ensure_browser_ready", lambda: None)
+    monkeypatch.setattr(ct, "ensure_browser_ready", lambda *_: None)
 
     async def stage(profile, directory, source, batch, mode):
         previous = []

@@ -10,8 +10,8 @@ import sys
 from importlib.metadata import version
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_all, collect_submodules, copy_metadata
-from camoufox.fpgen_model import PIN, PINNED_MTIME, STAMP, ensure_fpgen_model, fpgen_data_dir, is_pinned
+from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules, copy_metadata
+from camoucore.fpgen_model import PIN, PINNED_MTIME, STAMP, ensure_fpgen_model, fpgen_data_dir, is_pinned
 
 # Install and verify the upstream-pinned model before collect_all imports fpgen.
 # A frozen app must carry this data rather than writing into its installed bundle.
@@ -23,7 +23,7 @@ def finalize_fpgen_model(directory):
 
     COLLECT and macOS BUNDLE copy bytes without preserving source timestamps.
     fpgen refreshes models older than five weeks; Camoufox avoids this with the
-    pinned year-2100 mtime. Restore it on the final outputs, before installers
+    pinned future mtime. Restore it on the final outputs, before installers
     and release signing. Their tar/deb/DMG/NSIS packaging preserves file times.
     """
     directory = Path(directory)
@@ -54,11 +54,18 @@ datas += [(os.path.join(ROOT, "src", "camoufox_pm", "core", "action_capture_exte
 datas += [(os.path.join(SPECPATH, "camoufox-pm.svg"), ".")]
 datas += copy_metadata("camoufox-profile-manager")
 datas += copy_metadata("playwright")
+datas += copy_metadata("camoucore")
+# The wrapper redirects imports to the shared launcher. Its version, defaults,
+# model pins and UI automation libraries look up files at runtime.
+datas += collect_data_files("camoucore", excludes=["camouwolf/**"])
+datas += collect_data_files("myuri")
+datas += collect_data_files("cursory")
 # Explicitly retain the verified stamp, including when data collectors omit
 # hidden files. Its bytes must be present before macOS signs the bundle.
 datas += [(str(fpgen_data_dir() / STAMP), "fpgen/data")]
 binaries = []
 hiddenimports = collect_submodules("uvicorn")
+hiddenimports += collect_submodules("camoucore.camoufox")
 hiddenimports += collect_submodules("keyring.backends")
 datas += copy_metadata("keyring")
 if sys.platform.startswith("linux"):
@@ -68,6 +75,7 @@ if sys.platform.startswith("linux"):
 # PyInstaller does not pick up automatically.
 for _pkg in (
     "camoufox",
+    "camoufox_pin",  # Wrapper release pin selected via importlib.resources.
     "fpgen",
     "language_tags",
     "ua_parser",

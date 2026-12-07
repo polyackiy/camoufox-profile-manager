@@ -125,6 +125,11 @@ class BrowserSettings(BaseModel):
     # Browser chrome only; fingerprint and privacy settings remain independent.
     browser_ui: Literal["desktop", "camoufox"] = "desktop"
 
+    proxy_auth: Literal["relay", "native"] = "relay"
+
+    # An administrator selects this binary on the local host.
+    executable_path: str | None = None
+
     # Base settings
     os: str = "windows"  # windows, linux, macos
     screen: str = "1920x1080"
@@ -330,6 +335,8 @@ class Profile(BaseModel):
             # Let Camoufox derive geo/timezone from the proxy IP unless we set coordinates.
             "geoip": not bool(bs.geolocation),
         }
+        if bs.executable_path is not None:
+            options["executable_path"] = bs.executable_path
         # "none" fully disables WebRTC; other modes use Camoufox's default handling
         # (which reports the proxy's public IP when a proxy is set).
         if bs.webrtc_mode == WebRTCMode.NONE:

@@ -11,10 +11,14 @@ reliable window-close signal on its own.
 """
 
 import asyncio
+import hashlib
+import io
 import json
 import os
+import struct
 import sys
 import tempfile
+import zipfile
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
@@ -153,6 +157,9 @@ def _browser_launch_options(launch_options: dict[str, Any]) -> dict[str, Any]:
     Explicit preferences and environments remain under the caller's control.
     """
     options = launch_options.copy()
+    # Telemetry belongs to the SDK launcher. Never forward an administrator's
+    # per-run override into the raw Playwright options used by action capture.
+    options.pop("telemetry", None)
     config = options.get("config")
     if (
         not options.get("headless", False)
@@ -188,6 +195,75 @@ def _browser_launch_options(launch_options: dict[str, Any]) -> dict[str, Any]:
             env.pop("LD_LIBRARY_PATH", None)
         options["env"] = env
     return options
+
+
+def _has_native_socks_handler(omni: Path) -> bool:
+    """Verify the parent-process handler in the paired build's optimized JAR."""
+    member = "modules/juggler/TargetRegistry.js"
+    with omni.open("rb") as jar:
+        # Mozilla puts its ZIP directory and first end record at the front
+        # and repeats the end record at EOF. zipfile expects the directory to
+        # end at the record it reads. Give it the bounded front copy to index.
+        jar.seek(-22, os.SEEK_END)
+        end = jar.read(22)
+        directory_size, directory_offset = struct.unpack_from("<II", end, 12)
+        if end[:4] != b"PK\x05\x06" or directory_offset != 4 or directory_size > 4_000_000:
+            return False
+        jar.seek(0)
+        index = jar.read(directory_offset + directory_size + len(end))
+        if not index.endswith(end):
+            return False
+        with zipfile.ZipFile(io.BytesIO(index)) as archive:
+            handler = archive.getinfo(member)
+        if handler.compress_type != zipfile.ZIP_STORED or handler.file_size > 256_000:
+            return False
+        jar.seek(handler.header_offset)
+        header = jar.read(30)
+        name_size, extra_size = struct.unpack_from("<HH", header, 26)
+        if header[:4] != b"PK\x03\x04" or jar.read(name_size) != member.encode("ascii"):
+            return False
+        jar.seek(extra_size, os.SEEK_CUR)
+        digest = hashlib.sha256(jar.read(handler.file_size)).hexdigest()
+    return digest == "0775947def87cf2fd2d85bfe7142d3f54888e47a9c308487e24c0c593bbf5ff4"
+
+
+def _native_socks_executable(options: dict[str, Any]) -> str | None:
+    """Check the selected build's Juggler before sending a credential script."""
+    from camoufox.exceptions import UnsupportedVersion
+    from camoufox.pkgman import build_file, camoufox_path, launch_path
+    from camoufox.utils import resolve_verstr
+
+    # Wire debug can print the entire script. Action capture uses a separate
+    # executable, and from_options or an SDK browser selector can also replace it.
+    if (
+        not options.get("persistent_context")
+        or options.get("from_options")
+        or options.get("browser")
+        or os.environ.get("DEBUG")
+        or "DEBUGP" in os.environ
+        or os.environ.get("PWDEBUG")
+    ):
+        return None
+    try:
+        executable = options.get("executable_path") or os.environ.get("CAMOUFOX_EXECUTABLE_PATH")
+        if not executable:
+            executable = launch_path(camoufox_path(download_if_missing=False))
+        path = Path(executable).resolve(strict=True)
+        if resolve_verstr(path) != "159.0-beta.44":
+            return None
+        if _has_native_socks_handler(build_file(path, "omni.ja")):
+            return str(path)
+    except (
+        OSError,
+        KeyError,
+        ValueError,
+        RuntimeError,
+        UnsupportedVersion,
+        zipfile.BadZipFile,
+        struct.error,
+    ):
+        pass
+    return None
 
 
 def _replace_preferences(path: Path, content: bytes) -> None:
@@ -513,10 +589,22 @@ class BrowserSessionManager:
                 options = _browser_launch_options(launch_options)
                 proxy = options.get("proxy") or {}
                 server = proxy.get("server", "")
-                if server.startswith("socks4://") or (
-                    server.startswith("socks5://")
-                    and (proxy.get("username") or proxy.get("password"))
-                ):
+                proxy_auth = options.pop("proxy_auth", "relay")
+                auth_script = None
+                auth_socks5 = server.startswith("socks5://") and (
+                    proxy.get("username") or proxy.get("password")
+                )
+                if auth_socks5 and proxy_auth == "native" and capture_launch is None:
+                    executable = await asyncio.to_thread(_native_socks_executable, options)
+                    if executable is not None:
+                        from camoufox.ip import proxy_auth_init_script, socks5_auth
+
+                        bare_proxy, credentials = socks5_auth(proxy)
+                        if credentials is not None:
+                            options["proxy"] = bare_proxy
+                            options["executable_path"] = executable
+                            auth_script = proxy_auth_init_script(credentials)
+                if server.startswith("socks4://") or (auth_socks5 and auth_script is None):
                     relay = SocksRelay(
                         proxy["server"], proxy.get("username"), proxy.get("password")
                     )
@@ -533,15 +621,22 @@ class BrowserSessionManager:
                     pending_cookies = take_pending_cookies(cookie_directory)
                 with _linux_ime_startup_preferences(options):
                     if capture_launch is None:
-                        camoufox = AsyncCamoufox(**options)
+                        camoufox = AsyncCamoufox(telemetry=False, **options)
                         browser = await camoufox.start()
                     else:
                         private = await capture_launch.options(options)
                         try:
-                            camoufox = AsyncCamoufox(**private)
+                            camoufox = AsyncCamoufox(telemetry=False, **private)
                             browser = await camoufox.start()
                         finally:
                             private["from_options"]["env"].pop("CPM_ACTION_CAPTURE_PROBE", None)
+                    if auth_script is not None:
+                        try:
+                            await browser.add_init_script(script=auth_script)
+                        except Exception:
+                            raise BrowserLaunchError(
+                                "Could not register native SOCKS5 authentication"
+                            ) from None
                     if pending_cookies is not None:
                         from .cookie_transfer import apply_pending_cookies
 

@@ -72,7 +72,7 @@ export function ProxyForm({ proxy, onClose, onSaved, onReload }: {
         {proxy?.has_password && <label className="mt-2 flex items-center gap-2"><input type="checkbox" checked={clearPassword} onChange={event => { setClearPassword(event.target.checked); setPassword('') }} />{t('Remove stored password')}</label>}
       </div>
       {authenticationError && <p role="alert" className="text-danger">{t(authenticationError)}</p>}
-      {type === 'socks5' && <p className="text-ink-dim">{t('SOCKS5 authentication is handled automatically by a local relay. No extension or manual browser setup is needed.')}</p>}
+      {type === 'socks5' && <p className="text-ink-dim">{t('Choose the SOCKS5 authentication mode in each profile.')}</p>}
       {error && <div role="alert" className="rounded-md border border-line bg-raised p-3"><p className="break-words text-danger">{error}</p>{stale && <><p className="mt-1 text-ink-dim">{t('Reloading replaces this draft with the latest saved values and clears the password field.')}</p><button type="button" className="btn btn-default mt-2" onClick={onReload}>{t('Reload saved proxy')}</button></>}</div>}
     </form>
   </Modal>

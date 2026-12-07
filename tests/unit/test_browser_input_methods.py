@@ -94,6 +94,7 @@ async def test_session_launch_applies_input_method_defaults(linux, monkeypatch):
     manager = bs.BrowserSessionManager()
     await manager.launch("ime", {})
     await manager.close("ime")
+    assert received["telemetry"] is False
     assert received["firefox_user_prefs"]["focusmanager.testmode"] is False
 
 

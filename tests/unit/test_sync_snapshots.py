@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from camoufox_pm.core.models import Profile, ProxyConfig, ProxyType
+from camoufox_pm.core.models import BrowserSettings, Profile, ProxyConfig, ProxyType
 from camoufox_pm.core.update_permissions import create_private_directory, create_private_file
 from camoufox_pm.sync import snapshots as s
 
@@ -64,6 +64,7 @@ def test_round_trip_preserves_identity_and_only_portable_metadata(area, compat):
     root, data = area
     profile = Profile(
         name="Warm account",
+        browser_settings=BrowserSettings(executable_path="/local/camoufox"),
         group="local-group",
         extensions=[],
         notes="Private note",
@@ -78,6 +79,8 @@ def test_round_trip_preserves_identity_and_only_portable_metadata(area, compat):
     archive = root / "snapshot.zip"
     built = s.build_snapshot(profile, data, archive, compat)
     decoded = s.validate_snapshot(archive, root / "stage", compat)
+    assert "executable_path" not in decoded.profile.browser_settings
+    assert "proxy_auth" not in decoded.profile.browser_settings
     assert built == decoded
     assert (root / "stage/data/cookies.sqlite").read_bytes() == b"opaque browser cookies"
     assert decoded.profile.proxy["password"] == "private-password"
@@ -545,3 +548,38 @@ def test_lifecycle_snapshots_require_explicit_format_two(area, compat, lifecycle
     assert restored == metadata
     with pytest.raises(ValueError):
         s.SnapshotMetadata.model_validate({**metadata.model_dump(), "format_version": 1})
+
+
+@pytest.mark.parametrize("kind", ["archive", "snapshot", "explicit"])
+def test_firefox_generated_metadata_is_portable_without_changing_extension_state(
+    area, compat, kind
+):
+    from camoufox_pm.core.profile_archive import export_profile
+
+    root, data = area
+    selected = "/host builds/Camoufox.app/Contents/MacOS/camoufox"
+    profile = Profile(name="Portable", browser_settings=BrowserSettings(executable_path=selected))
+    version = b"LastVersion=156.0.1-beta.36_20261006020952/20261006020952\r\n"
+    ini = b"[Compatibility]\r\n" + version + b"LastOSABI=Darwin_aarch64-gcc3\r\n"
+    local = b"LastPlatformDir=/host builds/Camoufox.app/Contents/Resources\r\nLastAppDir=/host builds/Camoufox.app/Contents/Resources/browser\r\n"
+    (data / "compatibility.ini").write_bytes(ini + local)
+    cache = b"mozLz40\0local startup cache"
+    (data / "addonStartup.json.lz4").write_bytes(cache)
+    addons = b'{"schemaVersion":37,"addons":[{"id":"test@addon","userDisabled":true,"rootURI":"resource://builtin-addons/example/"}]}'
+    prefs = b'user_pref("extensions.webextensions.uuids", "{\\"test@addon\\":\\"id\\"}");'
+    (data / "extensions.json").write_bytes(addons)
+    (data / "prefs.js").write_bytes(prefs)
+    path = root / "export.zip"
+    if kind == "snapshot":
+        s.build_snapshot(profile, data, path, compat)
+        s.validate_snapshot(path, root / "stage", compat)
+    else:
+        export_profile(profile, data, path, include_executable_path=kind == "explicit")
+    with zipfile.ZipFile(path) as archive:
+        assert archive.read("data/compatibility.ini") == (
+            ini + local if kind == "explicit" else ini
+        )
+        assert ("data/addonStartup.json.lz4" in archive.namelist()) == (kind == "explicit")
+        assert archive.read("data/extensions.json") == addons
+        assert archive.read("data/prefs.js") == prefs
+    assert (data / "compatibility.ini").read_bytes() == ini + local

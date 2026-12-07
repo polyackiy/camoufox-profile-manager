@@ -54,9 +54,11 @@ class ProfileTemplates:
 
     def get(self, template_id):
         row = self._row(template_id)
+        settings = json.loads(row["browser_settings"])
+        settings.pop("executable_path", None)
         return {
             **dict(row),
-            "browser_settings": json.loads(row["browser_settings"]),
+            "browser_settings": settings,
             "tags": json.loads(row["tags"]),
             "extensions": [validate_xpi(payload) for payload in self._payloads(template_id)],
         }
@@ -72,7 +74,9 @@ class ProfileTemplates:
     async def create(
         self, name, browser_settings, notes=None, tags=None, extension_ids=None, *, payloads=None
     ):
-        settings = BrowserSettings(**browser_settings).model_dump(mode="json")
+        settings = BrowserSettings(**browser_settings).model_dump(
+            mode="json", exclude={"executable_path"}
+        )
         snapshots = self.extensions.payloads(extension_ids or []) if payloads is None else payloads
         # Validate the complete selection without installing files.
         metadata = [validate_xpi(payload) for payload in snapshots]
@@ -133,7 +137,9 @@ class ProfileTemplates:
                 if field == "tags":
                     value = normalize_tags(value)
                 if field == "browser_settings":
-                    value = BrowserSettings(**value).model_dump(mode="json")
+                    value = BrowserSettings(**value).model_dump(
+                        mode="json", exclude={"executable_path"}
+                    )
                 fields.append(f"{field}=?")
                 values.append(json.dumps(value) if field in ("browser_settings", "tags") else value)
         snapshots = (

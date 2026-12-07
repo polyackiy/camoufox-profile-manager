@@ -104,6 +104,7 @@ async def _validate(record: dict):
     executable = launch_path(paired.path)
     with tempfile.TemporaryDirectory(prefix="cpm-update-validation-") as profile:
         async with AsyncCamoufox(
+            telemetry=False,
             executable_path=str(executable),
             headless=True,
             persistent_context=True,

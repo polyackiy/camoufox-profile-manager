@@ -15,6 +15,8 @@ upgrade procedure. Measurements from older builds are labelled separately.
 | ---------------------- | ----------- | --------------------------------------------- |
 | `os`                   | str         | `windows`, `macos`, or `linux`                |
 | `browser_ui`           | str         | `desktop` (ordinary controls) or `camoufox`   |
+| `executable_path`      | str \| null | Absolute path to a Camoufox executable on the manager host |
+| `proxy_auth`           | str         | Authenticated SOCKS5 mode, `relay` (default) or `native` |
 | `screen`               | str         | e.g. `1920x1080`                              |
 | `languages`            | list[str]   | e.g. `["en-US", "en"]`                        |
 | `timezone`             | str \| null | e.g. `Europe/Berlin`; forwarded to Camoufox   |
@@ -53,6 +55,25 @@ instead of being derived from the proxy's IP.
 
 Camoufox owns canvas/WebGL/audio spoofing and the user agent, so those are not
 set per-field here.
+
+## Using a local build
+
+In the profile editor, open **Advanced browser and fingerprint settings** and
+enter the executable's absolute path on the computer running the manager.
+Administrator access is required. The manager checks the file and reads the
+build version from its `application.ini`. Clear the path to use the managed
+browser again.
+
+Profile archives omit the local path by default. To move it deliberately,
+select **Include the local Camoufox executable path** during export. To use
+that path on the receiving host, select **Use the Camoufox executable path
+from this trusted archive** during import. The receiving host must have the
+build at the specified path.
+
+Device synchronization uses the active managed browser on each computer.
+Clear the executable path before enabling synchronization. To transfer an
+independent copy of a profile that uses a standalone build, use a profile
+archive. Action Sync capture also requires the active managed browser.
 
 ## The pinned machine
 
@@ -281,7 +302,8 @@ These are properties of Camoufox and Firefox, not of this manager:
 - **`screen` is not sent to the browser.** It is generated, stored and shown, but
   Camoufox derives the real screen metrics itself.
 - **SOCKS4 credentials are unsupported.** Use SOCKS5 or HTTP/HTTPS for
-  authenticated proxies. The manager handles SOCKS5 authentication through a
-  session-scoped loopback relay; see [proxy-library.md](proxy-library.md).
+  authenticated proxies. The default SOCKS5 authentication uses a session-owned
+  local relay. Select **Native browser authentication** in the profile's proxy
+  settings to use a supported build's built-in authentication. See [proxy-library.md](proxy-library.md).
 - **Changing `os` does not recompute the rest.** Screen size, locale and fonts
   keep their previous values; use *Regenerate fingerprint* for a consistent set.

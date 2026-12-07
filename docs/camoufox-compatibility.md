@@ -2,10 +2,10 @@
 
 Reviewed against the official
 [browser releases](https://github.com/daijro/camoufox/releases) and
-[Python package](https://pypi.org/project/camoufox/0.5.9/).
+[Python package](https://pypi.org/project/camoufox/0.5.10b3/).
 
-The project lockfile uses **Camoufox 0.5.9**, **Playwright 1.62.0** and the
-wrapper's paired [**158.0.1-beta.41** browser](https://github.com/daijro/camoufox/releases/tag/v158.0.1-beta.41).
+The project lockfile uses **Camoufox 0.5.10b3**, **camoucore 0.6.3**, **Playwright 1.62.0** and the
+wrapper's paired [**159.0-beta.44** browser](https://github.com/daijro/camoufox/releases/tag/v159.0-beta.44).
 Upstream now ships uBlock Origin inside each browser archive. The manager checks
 the executable and bundled add-on manifest together before reporting readiness.
 
@@ -20,14 +20,12 @@ the executable and bundled add-on manifest together before reporting readiness.
 | [Toggle preferences written each launch](https://github.com/daijro/camoufox/pull/808) | Keep desktop/minimal chrome as upstream settings; test switching on a persistent profile |
 | [fpgen-backed wrapper](https://pypi.org/project/camoufox/0.5.8/) | Package the verified model in desktop builds and prepare it during source-install setup |
 
-The manager retains its session-owned authenticated SOCKS5 relay: a newer wrapper
-does not by itself establish that Firefox supports SOCKS username/password auth.
-No change to the Camoufox engine is needed for managed extensions, cookies or
-ordinary desktop tabs.
+The default for authenticated SOCKS5 profiles is the session-owned relay.
+The manager disables the new SDK telemetry on its browser launches.
 
-With automatic location enabled and no proxy, SDK 0.5.9 also checks the host's
+With automatic location enabled and no proxy, the SDK also checks the host's
 public IPv6 when the location lookup uses IPv4. It uses that result to decide
-whether to keep IPv6 enabled in the browser. The SDK skips this direct IPv6
+whether to keep IPv6 enabled in the browser. The SDK skips this direct host IPv6
 lookup when a proxy is configured or automatic location is disabled.
 
 Firefox 158's baseline fingerprinting mode can vary Canvas reads on the same
@@ -39,9 +37,10 @@ Firefox preferences and does not patch the browser.
 
 ## Installation and upgrades
 
-After updating a source checkout, run `uv sync --extra dev`, then use **Settings →
+Source installs require Python 3.11 or later. After updating a checkout, run `uv sync --extra dev`, then use **Settings →
 Install browser** or `uv run camoufox fetch`. The first launch remains gated on
-setup readiness; it must not silently fetch a browser or fingerprint model.
+setup readiness. The new SDK stores GeoIP databases in its shared camoucore cache,
+so an existing installation may need to run browser setup again.
 
 If you previously selected a browser explicitly, upstream preserves that choice.
 An older build without bundled add-ons needs a compatible selection before launch.

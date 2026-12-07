@@ -506,3 +506,38 @@ async def test_recovery_sanitizing_wrapper_retains_closed_failure_after_cas(area
         Path(current.storage_path) / "cookies.sqlite"
     ).read_bytes() == b"new authenticated cookies"
     assert (area.old / "cookies.sqlite").read_bytes() == b"old local cookies"
+
+
+async def test_apply_preserves_receiver_executable(area):
+    area.profile.browser_settings.executable_path = "/local/camoufox"
+    await area.manager.storage.update_profile(area.profile, expected_row_version=0)
+    await activate(area, expected_row_version=1)
+    restored = await area.manager.storage.get_profile(area.profile.id)
+    assert restored.browser_settings.executable_path == "/local/camoufox"
+
+
+async def test_recover_apply_committed_before_browser_options_upgrade(area, monkeypatch):
+    import hashlib
+    import json
+
+    class Interrupted(BaseException):
+        pass
+
+    def old_digest(profile):
+        record = profile.model_dump(mode="json", exclude={"updated_at"})
+        record["browser_settings"].pop("executable_path")
+        record["browser_settings"].pop("proxy_auth")
+        return hashlib.sha256(
+            json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+
+    def interrupt(phase):
+        if phase == "database_committed":
+            raise Interrupted
+
+    with monkeypatch.context() as legacy:
+        legacy.setattr(adapter, "_profile_digest", old_digest)
+        legacy.setattr(adapter, "_step", interrupt)
+        with pytest.raises(Interrupted):
+            await activate(area)
+    assert (await recover(area)).phase == "complete"

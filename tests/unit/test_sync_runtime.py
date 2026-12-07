@@ -775,3 +775,12 @@ async def test_expired_local_lease_does_not_hide_released_profile(runtime, area)
     )
     area.manager.storage.db._connection.commit()
     assert (await runtime.list_profiles("owner-user"))["profiles"][0]["phase"] == "released"
+
+
+async def test_enable_verifies_the_selected_build(runtime, area):
+    runtime, server = runtime
+    area.profile.browser_settings.executable_path = "/missing/custom-camoufox"
+    await area.manager.storage.update_profile(area.profile, expected_row_version=0)
+    with pytest.raises(EngineError, match="managed browser"):
+        await runtime.enable("owner-user", area.profile.id)
+    assert server.events == []

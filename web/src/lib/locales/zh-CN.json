@@ -1196,5 +1196,16 @@
   "GitHub's download request limit was reached. Wait and retry, or use a GitHub token below.": "已达到 GitHub 下载请求上限。请稍后重试，或在下方提供 GitHub 令牌。",
   "GitHub rejected the token. Check that it is valid and has not expired.": "GitHub 拒绝了此令牌。请检查令牌是否有效且尚未过期。",
   "GitHub refused the request. Check token access or wait before retrying.": "GitHub 拒绝了请求。请检查令牌访问权限，或稍后重试。",
-  "Could not read browser releases from GitHub. Check your connection and retry.": "无法从 GitHub 获取浏览器版本信息。请检查网络连接后重试。"
+  "Could not read browser releases from GitHub. Check your connection and retry.": "无法从 GitHub 获取浏览器版本信息。请检查网络连接后重试。",
+  "SOCKS5 authentication": "SOCKS5 身份验证",
+  "Local relay (default)": "本地中继（默认）",
+  "Native browser authentication": "浏览器原生身份验证",
+  "Native mode uses the local relay when the browser build lacks verified SOCKS5 authentication support.": "如果浏览器版本的 SOCKS5 身份验证支持未经确认，将使用本地中继。",
+  "Choose the SOCKS5 authentication mode in each profile.": "可在每个配置文件中选择 SOCKS5 身份验证方式。",
+  "Camoufox executable": "Camoufox 可执行文件",
+  "Enter an absolute path on the manager host, or leave blank for the managed browser.": "输入管理器主机上的绝对路径。留空即可使用托管浏览器。",
+  "Custom build version: {version}": "自定义版本：{version}",
+  "Use the Camoufox executable path from this trusted archive": "使用此可信存档中的 Camoufox 可执行文件路径",
+  "Include the local Camoufox executable path": "包含本机 Camoufox 可执行文件路径",
+  "Export profile archive": "导出配置文件存档"
 }

@@ -22,7 +22,7 @@ password, so it is exactly as sensitive as the account it belongs to.
 import json
 import zipfile
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import IO, Any
 
 from loguru import logger
 
@@ -71,12 +71,25 @@ _DISPOSABLE = frozenset(
 _PROFILE_LOCKS = frozenset({"lock", ".parentlock", "parent.lock"})
 
 
-def _should_skip(relative: Path) -> bool:
+def _should_skip(relative: Path, *, include_executable_path: bool = False) -> bool:
     """Skip disposable caches and the lock files of a running browser."""
     # Nested extension/site assets may legitimately have cache or lock names.
     return bool(relative.parts) and (
         relative.parts[0] in _DISPOSABLE
+        or (not include_executable_path and relative.parts == ("addonStartup.json.lz4",))
         or (len(relative.parts) == 1 and relative.name in _PROFILE_LOCKS)
+    )
+
+
+def portable_compatibility_ini(source: IO[bytes]) -> bytes:
+    """Keep Firefox's version/downgrade checks while dropping installation directories."""
+    content = source.read(_MAX_METADATA_BYTES + 1)
+    if len(content) > _MAX_METADATA_BYTES:
+        raise ValueError("Firefox compatibility metadata exceeds the export limit")
+    return b"".join(
+        line
+        for line in content.splitlines(keepends=True)
+        if line.partition(b"=")[0].strip().lower() not in {b"lastplatformdir", b"lastappdir"}
     )
 
 
@@ -104,7 +117,12 @@ def _copy_bounded(member: Any, handle: Any, budget: int) -> int:
 
 
 def export_profile(
-    profile: Profile, data_dir: Path, destination: Path, *, strict: bool = False
+    profile: Profile,
+    data_dir: Path,
+    destination: Path,
+    *,
+    strict: bool = False,
+    include_executable_path: bool = False,
 ) -> Path:
     """Write ``profile`` and its browser data into a zip at ``destination``."""
     manifest = {
@@ -116,6 +134,8 @@ def export_profile(
     record = profile.model_dump(mode="json")
     # The id and the on-disk path belong to the instance that exported it; an
     # import assigns its own.
+    if not include_executable_path:
+        record["browser_settings"].pop("executable_path", None)
     record.pop("id", None)
     record.pop("storage_path", None)
 
@@ -135,10 +155,15 @@ def export_profile(
                     raise ValueError(f"Cannot archive symbolic link: {path.name}")
                 if not path.is_file():
                     continue
-                if _should_skip(relative):
+                if _should_skip(relative, include_executable_path=include_executable_path):
                     continue
                 try:
-                    archive.write(path, DATA_PREFIX + relative.as_posix())
+                    entry = DATA_PREFIX + relative.as_posix()
+                    if not include_executable_path and relative.parts == ("compatibility.ini",):
+                        with path.open("rb") as source:
+                            archive.writestr(entry, portable_compatibility_ini(source))
+                    else:
+                        archive.write(path, entry)
                     written += 1
                 except OSError as exc:  # a file vanished or is locked
                     if strict:
@@ -169,7 +194,7 @@ def read_archive(source: Path) -> dict[str, Any]:
         return json.loads(archive.read(PROFILE_NAME))
 
 
-def extract_data(source: Path, target_dir: Path) -> int:
+def extract_data(source: Path, target_dir: Path, *, include_executable_path: bool = False) -> int:
     """Restore the browser data directory from an archive.
 
     Entries are placed by resolved path and anything landing outside the target
@@ -216,9 +241,19 @@ def extract_data(source: Path, target_dir: Path) -> int:
             if not destination.is_relative_to(resolved_target):
                 logger.warning(f"Refused archive entry outside the profile: {name}")
                 continue
+            local_name = destination.relative_to(resolved_target)
+            if not include_executable_path and _should_skip(local_name):
+                continue
             destination.parent.mkdir(parents=True, exist_ok=True)
             with archive.open(name) as member, open(destination, "wb") as handle:
-                budget -= _copy_bounded(member, handle, budget)
+                if not include_executable_path and local_name.parts == ("compatibility.ini",):
+                    content = portable_compatibility_ini(member)
+                    budget -= member.tell()
+                    if budget < 0:
+                        raise ValueError("Profile archive is larger than the import limit")
+                    handle.write(content)
+                else:
+                    budget -= _copy_bounded(member, handle, budget)
             restored += 1
 
     logger.info(f"Restored {restored} data files into {target_dir}")

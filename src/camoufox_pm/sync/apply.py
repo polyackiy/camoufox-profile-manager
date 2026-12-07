@@ -82,9 +82,15 @@ def _json(value: Any) -> bytes:
 
 def _profile_digest(profile: Profile) -> str:
     # StorageManager assigns updated_at during CAS; every other field is bound.
-    return hashlib.sha256(
-        _json(profile.model_dump(mode="json", exclude={"updated_at"}))
-    ).hexdigest()
+    record = profile.model_dump(mode="json", exclude={"updated_at"})
+    # Older journals were hashed before these settings existed. Their absence
+    # and today's defaults describe the same row. Hash every explicit choice.
+    settings = record["browser_settings"]
+    if settings["executable_path"] is None:
+        del settings["executable_path"]
+    if settings["proxy_auth"] == "relay":
+        del settings["proxy_auth"]
+    return hashlib.sha256(_json(record)).hexdigest()
 
 
 def _fsync_directory(directory: Path) -> None:
@@ -349,7 +355,7 @@ async def apply_snapshot(
                     new_data = staging / "data"
                     await run_file_operation(locks.enter_context, browser_profile_lock(new_data))
                     values = profile.model_dump(mode="json")
-                    values.update(metadata.profile.apply_fields())
+                    values.update(metadata.profile.apply_fields(profile))
                     values.update(storage_path=str(new_data), row_version=expected_row_version + 1)
                     if values["proxy"] != profile.model_dump(mode="json")["proxy"]:
                         values["proxy_check"] = None

@@ -1,7 +1,6 @@
 """Durable receipts, bounded execution and explicit replay for managed browsers."""
 
 import asyncio
-import sys
 from collections import deque
 from contextlib import nullcontext
 from datetime import datetime
@@ -19,14 +18,6 @@ from .sync_admission import profile_admission
 from .sync_guard import guard_profile
 from .workflow_models import WorkflowDefinition, WorkflowStart, planned_after
 from .workflow_store import WorkflowConflict, WorkflowStore
-
-if sys.version_info >= (3, 11):
-    from asyncio import timeout as launch_deadline
-else:
-    # The upstream timeout context was backported for Python 3.10. Unlike
-    # wait_for on 3.10/3.11 it does not move work into a second task, which would
-    # correctly fail the task-bound profile admission check.
-    from async_timeout import timeout as launch_deadline
 
 
 class WorkflowDenied(ValueError):
@@ -383,7 +374,7 @@ class WorkflowEngine:
                     current["state"] = "running"
                     self.store.save_run(job)
                     if step.action == "launch":
-                        async with launch_deadline(self.launch_timeout):
+                        async with asyncio.timeout(self.launch_timeout):
                             # Give desktop Firefox an explicit neutral tab. No
                             # destination/authentication challenge belongs in
                             # startup, before Playwright's handlers are ready.

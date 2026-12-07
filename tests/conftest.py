@@ -98,9 +98,11 @@ def synthetic_browser_ipv6(request, monkeypatch):
     if request.node.get_closest_marker("browser") is not None:
         from camoufox import utils
 
-        # 0.5.9 checks public IPv6 even with an explicit synthetic IPv4.
+        # Raw SDK launches in these tests also stay local.
+        monkeypatch.setenv("CAMOUFOX_TELEMETRY", "0")
+        # The SDK checks public IPv6 even with an explicit synthetic IPv4.
         # Keep the real GeoIP database and browser policy, with no public probe.
-        monkeypatch.setattr(utils, "public_ipv6", lambda: None)
+        monkeypatch.setattr(utils, "public_ipv6", lambda proxy=None: None)
 
 
 @pytest.fixture
@@ -122,6 +124,8 @@ async def profile_manager(tmp_path, monkeypatch, request):
     # Unit launches use fake browser sessions; installation itself has separate
     # tests. A CI worker is not required to carry a 300 MB browser binary.
     if request.node.get_closest_marker("browser") is None:
-        monkeypatch.setattr("camoufox_pm.core.browser_install.ensure_browser_ready", lambda: None)
+        monkeypatch.setattr(
+            "camoufox_pm.core.browser_install.ensure_browser_ready", lambda *_: None
+        )
     yield manager
     await storage.close()
