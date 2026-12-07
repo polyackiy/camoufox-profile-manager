@@ -72,19 +72,22 @@ def main() -> int:
                 raise CaptureRejected()
             # One message/ack at a time; a dropped response never resends input.
             native = _NativeInput(peer)
-            for index in range(64):
+            first_message = True
+            # The manager owns the session deadline and closes the peer on
+            # revocation. A frame count would cut high-rate input off early.
+            while True:
                 value = read_message(native)
                 peer.send_bytes(
                     encode_message({"value": value, "proof": message_proof(key, challenge, value)})
                 )
                 # The first ready message can wait for the manager's review.
                 # All ordinary acknowledgements retain the short timeout.
-                wait_seconds = 65 if index == 0 and value.get("kind") == "ready" else 5
+                wait_seconds = 65 if first_message and value.get("kind") == "ready" else 5
+                first_message = False
                 if not peer.poll(wait_seconds):
                     raise CaptureRejected()
                 response = decode_message(peer.recv_bytes(4096))
                 write_message(sys.stdout.buffer, response)
-        return 0
     except (OSError, EOFError, KeyError, TypeError, ValueError):
         # No private values, exceptions or tracebacks on either output stream.
         return 1

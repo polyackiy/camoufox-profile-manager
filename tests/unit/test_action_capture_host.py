@@ -28,7 +28,8 @@ def test_host_requires_private_launch_and_exact_extension(monkeypatch, config):
     assert "CPM_ACTION_CAPTURE_PROBE" not in __import__("os").environ
 
 
-def test_host_uses_framing_and_bound_launch_key_without_echo(monkeypatch):
+@pytest.mark.parametrize("event_count", [0, 250])
+def test_host_uses_framing_and_bound_launch_key_without_echo(monkeypatch, event_count):
     from camoufox_pm.core.action_capture import (
         decode_message,
         encode_message,
@@ -49,12 +50,18 @@ def test_host_uses_framing_and_bound_launch_key_without_echo(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["native-host", "expected"])
     incoming = io.BytesIO()
     write_message(incoming, {"kind": "ready"})
+    write_message(incoming, {"kind": "armed"})
+    for sequence in range(1, event_count + 1):
+        write_message(incoming, {"kind": "scroll", "sequence": sequence})
     incoming.seek(0)
     output = io.BytesIO()
     monkeypatch.setattr(action_capture_host, "_NativeInput", lambda _peer: incoming)
     monkeypatch.setattr(sys, "stdout", SimpleNamespace(buffer=output))
     sent = []
-    responses = iter([{"challenge": "challenge"}, {"ok": True}, {"arm": True}])
+    responses = iter(
+        [{"challenge": "challenge"}, {"ok": True}, {"arm": True}]
+        + [{"accepted": True}] * (event_count + 1)
+    )
 
     class Peer:
         def __enter__(self):
@@ -76,7 +83,10 @@ def test_host_uses_framing_and_bound_launch_key_without_echo(monkeypatch):
     monkeypatch.setattr(action_capture_host, "Client", client)
     assert action_capture_host.main() == 1  # EOF revokes, no reconnect or replay
     client.assert_called_once_with("fixed-by-launch", family="AF_UNIX")
-    assert len(sent) == 2
+    assert len(sent) == event_count + 3
+    assert [envelope["value"]["sequence"] for envelope in sent[3:]] == list(
+        range(1, event_count + 1)
+    )
     for envelope in sent:
         assert envelope["proof"] == message_proof(key, "challenge", envelope["value"])
     assert key.hex().encode() not in output.getvalue()
