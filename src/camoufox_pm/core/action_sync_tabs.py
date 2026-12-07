@@ -215,7 +215,10 @@ class ReviewedTab:
     async def close(self) -> None:
         """Release only this review's listeners and browser handle."""
         self._invalidate()
-        self._listeners.close()
+        # Removing the last dialog listener sends a subscription update. A
+        # scoped recovery can already have closed the SDK connection here.
+        with suppress(Error):
+            self._listeners.close()
         handle, self._handle = self._handle, None
         if handle is not None:
             with suppress(Error):

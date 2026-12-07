@@ -102,6 +102,27 @@ async def test_preflight_is_read_only_and_send_evaluates_once_in_pinned_document
     assert not any(page.context.listeners.values())
 
 
+async def test_closing_review_after_browser_exit_still_disposes_its_handle(tab):
+    _, page = tab
+    remove_listener = page.context.remove_listener
+
+    def remove_after_exit(event, callback):
+        remove_listener(event, callback)
+        if event == "dialog":
+            raise Error("Target page, context or browser has been closed")
+
+    page.context.remove_listener = remove_after_exit
+    reviewed = await review(tab)
+    page.closed = True
+
+    await reviewed.close()
+    await reviewed.close()
+    assert not reviewed.is_current()
+    assert not any(page.listeners.values())
+    assert not any(page.context.listeners.values())
+    page.document.dispose.assert_awaited_once()
+
+
 @pytest.mark.parametrize(
     "change",
     ["closed", "removed", "context", "frame", "url", "viewport", "navigation", "child", "popup"],
