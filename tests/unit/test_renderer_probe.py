@@ -1,4 +1,4 @@
-"""The renderer helper keeps a bounded deadline on slow Intel Mac launches."""
+"""The renderer helper keeps a bounded deadline on cold Windows and Intel macOS launches."""
 
 import platform
 import subprocess
@@ -15,6 +15,8 @@ from camoufox_pm.core import browser_session, fingerprint_store
     ("system", "machine", "required", "success"),
     [
         ("darwin", "x86_64", 40, True),
+        ("win32", "AMD64", 40, True),
+        ("win32", "AMD64", 120, False),
         ("darwin", "arm64", 40, False),
         ("linux", "x86_64", 40, False),
         ("darwin", "x86_64", 120, False),
@@ -46,14 +48,15 @@ def test_renderer_child_finishes_or_is_terminated_within_platform_budget(
         child.terminate.assert_called_once_with()
 
 
+@pytest.mark.parametrize(("system", "machine"), [("darwin", "x86_64"), ("win32", "AMD64")])
 @pytest.mark.parametrize(("prior", "expected"), [(30.0, 90.0), (110.0, 110.0)])
 def test_pin_resolution_configures_the_probe_before_reading_the_renderer(
-    monkeypatch, prior, expected
+    monkeypatch, prior, expected, system, machine
 ):
     from camoufox import utils
 
-    monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(sys, "platform", system)
+    monkeypatch.setattr(platform, "machine", lambda: machine)
     monkeypatch.setattr(host_rendering, "HOST_GPU_PROBE_TIMEOUT_S", prior)
 
     def resolve(**options):

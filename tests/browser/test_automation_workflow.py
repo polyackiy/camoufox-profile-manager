@@ -1,6 +1,7 @@
 """Real managed workflows behind authenticated proxies, using isolated TLS trust."""
 
 import asyncio
+import json
 from pathlib import Path
 from uuid import uuid4
 
@@ -13,6 +14,7 @@ from scripts.installed_proxy_acceptance import (
 )
 
 from camoufox_pm.api.principal import Principal
+from camoufox_pm.core import workflows
 from camoufox_pm.core.workflow_models import WorkflowDefinition, WorkflowStart
 from camoufox_pm.core.workflows import WorkflowEngine, workflow_owner
 from tests.browser.support import offline_launch
@@ -52,6 +54,7 @@ def startup_diagnostics(error):
         "NonFirefoxFingerprint",
         "InvalidConstraints",
         "RestrictiveConstraints",
+        "WorkflowConflict",
     }
     kind = type(error).__name__
     frames = []
@@ -87,12 +90,28 @@ async def test_workflow_navigation_after_authenticated_launch_readiness(
     manager = profile_manager
     launch = manager.browser_sessions.launch
     startup = []
+    step_failure = {}
+    target_status = None
+    original_failure_code = workflows.safe_failure_code
+
+    def observe_failure(error):
+        step_failure.update(startup_diagnostics(error))
+        return original_failure_code(error)
+
+    def observe_response(response):
+        nonlocal target_status
+        if response.url == target_url:
+            target_status = response.status
+
+    monkeypatch.setattr(workflows, "safe_failure_code", observe_failure)
 
     async def controlled_launch(profile_id, options, on_exit=None):
         try:
-            return await launch(
+            session = await launch(
                 profile_id, {**offline_launch(options), "headless": headless}, on_exit
             )
+            session.context.on("response", observe_response)
+            return session
         except Exception as error:
             startup.append(startup_diagnostics(error))
             raise
@@ -113,6 +132,7 @@ async def test_workflow_navigation_after_authenticated_launch_readiness(
         trust_test_ca(manager.profiles_dir / f"profile_{profile.id}", certs[0], existing=True)
         nonce = uuid4().hex[:24]
         path = f"/proof/{nonce}-https"
+        target_url = f"https://cpm-origin.invalid:{fixture.https_port}{path}"
         definition = WorkflowDefinition(
             name="Controlled workflow",
             steps=[
@@ -120,7 +140,7 @@ async def test_workflow_navigation_after_authenticated_launch_readiness(
                 {
                     "name": "Visit",
                     "action": "navigate",
-                    "url": f"https://cpm-origin.invalid:{fixture.https_port}{path}",
+                    "url": target_url,
                 },
                 {"name": "Receipt window", "action": "wait", "seconds": 60},
                 {"name": "Finish", "action": "close"},
@@ -142,10 +162,20 @@ async def test_workflow_navigation_after_authenticated_launch_readiness(
 
             async def browser_receipt():
                 while not has_path(service.snapshot()[0], path.replace("/proof/", "/receipt/")):
-                    assert not task.done(), {
-                        "workflow": workflow_diagnostics(engine.store.run(run["id"])),
-                        "startup": startup,
-                    }
+                    if task.done():
+                        events, tls_failures = service.snapshot()
+                        pytest.fail(
+                            json.dumps(
+                                {
+                                    "workflow": workflow_diagnostics(engine.store.run(run["id"])),
+                                    "startup": startup,
+                                    "step_failure": step_failure,
+                                    "target_http_status": target_status,
+                                    "target_origin_reached": has_path(events, path),
+                                    "fixture_tls_failures": tls_failures,
+                                }
+                            )
+                        )
                     await asyncio.sleep(0.05)
 
             # Observe an actual browser execution signal instead of assuming a
