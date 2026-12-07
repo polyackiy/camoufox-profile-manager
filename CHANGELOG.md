@@ -6,15 +6,28 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-07
+
+This maintenance release fixes desktop profile creation and browser shutdown.
+Device synchronization remains experimental and requires explicit opt-in.
+Installers remain unsigned and application updates use the existing manual
+installation flow.
+
 ### Fixed
 - Create profiles from device presets in the manager's data directory, even when
   a desktop shortcut starts the app in a different directory (#167).
+- Remove the correct session from the manager's browser registry during normal
+  shutdown (#166).
+
+### Changed
+- Refresh bundled web dependencies and the Windows CI setup action (#168, #169).
 
 ### Development
-- Add a disabled, disposable native-messaging capture gate for interactive action
-  synchronization (#117, #161). It checks leader profile binding, bounded ordered
-  clicks and unit-tagged wheel input, sensitive-field exclusion and teardown.
-  Normal profile launches and the interface do not enable action synchronization.
+- Add internal interactive action synchronization checks for an active
+  administrator session, a private native channel and a reviewed document.
+  Scoped recovery closes the reviewed browser sessions and retains ownership
+  through unfinished teardown. The integration remains limited to local test
+  pages (#161, #162).
 - Check manager types with desktop build dependencies, including the optional
   recovery-window handle, in addition to the ordinary backend environment.
 
@@ -1029,7 +1042,8 @@ First public release after a comprehensive revamp.
   Camoufox owns fingerprint generation for consistency.
 - Committed profile data, leaked proxy credentials, and duplicate/backup files.
 
-[Unreleased]: https://github.com/polyackiy/camoufox-profile-manager/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/polyackiy/camoufox-profile-manager/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/polyackiy/camoufox-profile-manager/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/polyackiy/camoufox-profile-manager/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/polyackiy/camoufox-profile-manager/compare/v0.5.0...v0.6.0
 [0.6.0-rc.8]: https://github.com/polyackiy/camoufox-profile-manager/compare/v0.6.0-rc.7...v0.6.0-rc.8
