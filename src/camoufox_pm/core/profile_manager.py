@@ -12,6 +12,7 @@ from loguru import logger
 from camoufox_pm.config import get_settings
 
 from . import fingerprint_store, profile_archive, proxy_check
+from .action_sync_controller import ActionController
 from .browser_install import custom_browser_version
 from .browser_session import BrowserLaunchError, BrowserSessionManager
 from .database import StaleWriteError, StorageManager
@@ -51,6 +52,7 @@ class ProfileManager:
         self.lease_holder = make_lease_holder()
         self.browser_sessions = BrowserSessionManager(storage_manager, self.lease_holder)
         self.browser_sessions.on_stopped = self._on_browser_stopped
+        self.action_controller = ActionController(self)
 
         self.profiles_dir.mkdir(parents=True, exist_ok=True)
         logger.info(f"Initialized ProfileManager with data directory: {self.data_dir}")

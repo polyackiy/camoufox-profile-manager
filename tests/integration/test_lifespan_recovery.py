@@ -82,3 +82,42 @@ async def test_failed_lifespan_startup_closes_database_and_background_tasks(
             await asyncio.gather(*leaked, return_exceptions=True)
         if dependencies._storage_manager is not None:
             await dependencies._storage_manager.close()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_lifespan_waits_for_action_controller_before_closing_database(
+    startup_database, monkeypatch
+):
+    ready = asyncio.Event()
+    request_shutdown = asyncio.Event()
+    controller_draining = asyncio.Event()
+    release_controller = asyncio.Event()
+
+    async def serve():
+        async with main.lifespan(main.app):
+            ready.set()
+            await request_shutdown.wait()
+
+    async def drain_controller():
+        controller_draining.set()
+        await release_controller.wait()
+
+    serving = asyncio.create_task(serve())
+    try:
+        await asyncio.wait_for(ready.wait(), timeout=3)
+        manager = dependencies.get_profile_manager()
+        monkeypatch.setattr(manager.action_controller, "shutdown", drain_controller)
+        request_shutdown.set()
+        await asyncio.wait_for(controller_draining.wait(), timeout=3)
+        serving.cancel()
+        await asyncio.sleep(0)
+        assert not serving.done()
+        assert manager.storage.db._connection is not None
+        release_controller.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(serving, timeout=3)
+        assert manager.storage.db._connection is None
+    finally:
+        request_shutdown.set()
+        release_controller.set()
+        await asyncio.gather(serving, return_exceptions=True)
