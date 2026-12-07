@@ -3,14 +3,34 @@
 import asyncio
 import os
 import queue
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from camoufox import AsyncCamoufox
 from scripts.action_sync_probe import capture_probe
 
+from camoufox_pm.core.action_sync import Scroll
+from camoufox_pm.core.action_sync_tabs import ReviewedTab
 from camoufox_pm.core.models import BrowserSettings, Profile
 from tests.browser.support import offline_launch
+
+ADD_SCROLL_REGION = """() => {
+    const region = document.createElement('section');
+    region.id = 'scroll-region';
+    region.style = 'position:fixed;left:380px;top:230px;width:230px;height:130px;' +
+      'overflow:auto;scrollbar-width:none';
+    region.innerHTML = '<em style="display:block;height:1400px">Ordinary page region</em>';
+    region.addEventListener('scroll', () => {region.dataset.movedAt = String(performance.now());});
+    document.body.appendChild(region);
+}"""
+SCROLL_REGION_POSITION = "document.querySelector('#scroll-region').scrollTop"
+SCROLL_REGION_SETTLED = """() => {
+    const region = document.querySelector('#scroll-region');
+    return region.scrollTop > 0 && region.dataset.movedAt !== undefined &&
+      performance.now() - Number(region.dataset.movedAt) > 250;
+}"""
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("CPM_ACTION_CAPTURE_ACCEPTANCE") != "1",
@@ -19,7 +39,8 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.mark.browser
-async def test_native_capture_routes_only_selected_trusted_input(local_sites, tmp_path):
+@pytest.mark.parametrize("humanize, mode", [(False, 0), (True, 1)], ids=["pixels", "lines"])
+async def test_native_capture_routes_only_selected_trusted_input(local_sites, humanize, mode):
     origin = local_sites.first.rstrip("/")
     host = os.environ.get("CPM_CAPTURE_FROZEN_HOST")
     with capture_probe(origin, frozen_host=Path(host) if host else None) as (
@@ -33,7 +54,8 @@ async def test_native_capture_routes_only_selected_trusted_input(local_sites, tm
                 name="Capture proof", browser_settings=BrowserSettings()
             ).to_camoufox_launch_options()
         )
-        options.update(headless=True, viewport={"width": 900, "height": 700})
+        viewport = {"width": 900, "height": 700}
+        options.update(headless=True, viewport=viewport, humanize=humanize)
         async with (
             AsyncCamoufox(**{**options, **prepared}) as leader,
             AsyncCamoufox(**{**options, "user_data_dir": str(root / "follower")}) as follower,
@@ -72,7 +94,6 @@ async def test_native_capture_routes_only_selected_trusted_input(local_sites, tm
             await asyncio.sleep(0.2)
             assert broker.events.empty()
             await source.mouse.click(240, 110)
-            await source.mouse.wheel(0, 50)
             await asyncio.sleep(0.2)
             assert broker.events.empty(), "Closed shadow input was captured"
             await source.evaluate("scrollTo(0,0)")
@@ -106,19 +127,37 @@ async def test_native_capture_routes_only_selected_trusted_input(local_sites, tm
             assert await target.locator("body").get_attribute("data-clicks") == "1"
             await asyncio.sleep(0.2)
             assert broker.events.empty(), "Follower feedback entered the leader stream"
-            await source.mouse.move(400, 300)
+            await source.evaluate(ADD_SCROLL_REGION)
+            await target.evaluate(ADD_SCROLL_REGION)
+            await source.mouse.move(400, 270)
             await source.mouse.wheel(0, 100)
+            await source.wait_for_function(SCROLL_REGION_SETTLED, timeout=6000)
+            goal = await source.locator("#scroll-region").evaluate("region => region.scrollTop")
+            assert goal > 0
+            tab = await ReviewedTab.review(
+                SimpleNamespace(context=follower), target, origin=origin, **viewport
+            )
+            previous = await target.locator("#scroll-region").evaluate("region => region.scrollTop")
             try:
-                wheel = await asyncio.to_thread(broker.events.get, True, 10)
-            except queue.Empty:
-                pytest.fail("No captured wheel: " + broker.phase)
-            assert wheel["kind"] == "scroll" and wheel["delta_y"] > 0
-            assert wheel["delta_mode"] in (0, 1)
-            # This gate proves capture with explicit units. Upstream engine
-            # versions/preferences produce different line amounts per notch;
-            # do not invent a general pixel conversion for follower playback.
-            # Unit-aware manual wheel replay belongs to broker acceptance.
-            await source.wait_for_function("scrollY > 0")
+                async with asyncio.timeout(12):
+                    while abs(previous - goal) > 0.5:
+                        wheel = await asyncio.to_thread(broker.events.get, True, 2)
+                        assert wheel["kind"] == "scroll" and wheel["delta_y"] > 0
+                        assert wheel["delta_mode"] == mode
+                        assert wheel["scroll_before"][1] == pytest.approx(previous, abs=0.5)
+                        before = tuple(wheel["scroll_before"])
+                        after = tuple(wheel["scroll_after"])
+                        size = tuple(wheel["scroll_size"])
+                        rect = tuple(wheel["scroll_rect"])
+                        send = await tab.prepare_action(
+                            Scroll(wheel["sequence"], wheel["x"], wheel["y"], mode, before, after, size, rect, (time.time() + 5) * 1000)
+                        )
+                        await send()
+                        previous = await target.locator("#scroll-region").evaluate("region => region.scrollTop")
+                        assert previous == pytest.approx(after[1], abs=0.5)
+            finally:
+                await tab.close()
+            assert await target.evaluate("scrollY") == 0
             # Page navigation ends this generation; it must never silently rearm.
             await source.goto(local_sites.second)
             assert await asyncio.to_thread(broker.closed.wait, 10)
@@ -159,7 +198,7 @@ async def test_a_copied_extension_and_key_cannot_change_the_bound_profile(local_
 
 @pytest.mark.browser
 @pytest.mark.parametrize("recover", [False, True], ids=["logout", "recovery"])
-async def test_manager_routes_a_reviewed_click_and_ends_the_session(
+async def test_manager_routes_reviewed_actions_and_ends_the_session(
     profile_manager, local_sites, monkeypatch, recover
 ):
     """Use the production channel and lifecycle with a frozen console host."""
@@ -177,6 +216,7 @@ async def test_manager_routes_a_reviewed_click_and_ends_the_session(
     async def launch_offline(self, *args, overrides=None, **kwargs):
         public = offline_launch({"geoip": True, **(overrides or {})})
         public["viewport"] = {"width": 900, "height": 700}
+        public["humanize"] = False
         return await launch(self, *args, overrides=public, **kwargs)
 
     monkeypatch.setattr(ProfileManager, "_launch_browser", launch_offline)
@@ -204,6 +244,7 @@ async def test_manager_routes_a_reviewed_click_and_ends_the_session(
         page = next(iter(browser.pages), None) or await browser.new_page()
         await page.goto(local_sites.first)
         await page.evaluate(script)
+        await page.evaluate(ADD_SCROLL_REGION)
         ready.set_result(page)
 
     navigation = asyncio.create_task(navigate_leader())
@@ -217,6 +258,7 @@ async def test_manager_routes_a_reviewed_click_and_ends_the_session(
             target = await follower_session.context.new_page()
         await target.goto(local_sites.first)
         await target.evaluate(script)
+        await target.evaluate(ADD_SCROLL_REGION)
         async with manager.prepare_action_capture(
             actor, session_hash, profile_id=leader.id, origin=origin, headless=True
         ) as prepared:
@@ -225,6 +267,16 @@ async def test_manager_routes_a_reviewed_click_and_ends_the_session(
             assert await prepared.start()
             await source.locator("#go").click()
             await target.wait_for_function("document.body.dataset.clicks === '1'", timeout=8_000)
+            await source.mouse.move(400, 270)
+            await source.mouse.wheel(0, 100)
+            await source.wait_for_function(SCROLL_REGION_SETTLED, timeout=8_000)
+            position = await source.evaluate(SCROLL_REGION_POSITION)
+            assert position > 0
+            await target.wait_for_function(
+                f"goal => Math.abs({SCROLL_REGION_POSITION} - goal) <= 0.5",
+                arg=position,
+                timeout=8_000,
+            )
             if recover:
                 async with asyncio.timeout(30):
                     while (status := await prepared.recover(actor, session_hash)) == "pending":
@@ -241,6 +293,14 @@ async def test_manager_routes_a_reviewed_click_and_ends_the_session(
                 assert await prepared.recover(actor, session_hash) == "unavailable"
                 await source.locator("#go").click()
                 assert await target.locator("body").get_attribute("data-clicks") == "1"
+                await source.mouse.move(400, 270)
+                await source.mouse.wheel(0, 100)
+                await source.wait_for_function(
+                    f"previous => {SCROLL_REGION_POSITION} > previous",
+                    arg=position,
+                    timeout=8_000,
+                )
+                assert await target.evaluate(SCROLL_REGION_POSITION) == pytest.approx(position, abs=0.5)
             assert not await prepared.start()
     finally:
         navigation.cancel()

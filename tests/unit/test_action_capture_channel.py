@@ -124,15 +124,17 @@ async def test_native_host_can_only_send_events_after_exact_arm(tmp_path):
         await channel.arm(binding)
         assert await response(process) == {"arm": True}
         wheel = scoped_message(
-            channel, "scroll", sequence=1, x=3, y=4, delta_x=0, delta_y=25, delta_mode=0
+            channel, "scroll", sequence=1, x=3, y=4, delta_x=0, delta_y=25, delta_mode=0,
+            scroll_size=[300, 150, 300, 900], scroll_rect=[0, 0, 300, 150],
+            scroll_before=[0, 0], scroll_after=[0, 25],
         )
         await send(process, wheel)
 
-        def discard_wheel(value, proof):
+        def submit_wheel(value, proof):
             assert channel.accept(value, proof) == wheel
-            return False
+            return True
 
-        assert await channel.read_event(discard_wheel) == wheel
+        assert await channel.read_event(submit_wheel) == wheel
         assert await response(process) == {"accepted": True}
         click = scoped_message(channel, "click", sequence=2, x=3, y=4)
         await send(process, click)
@@ -343,3 +345,26 @@ async def test_dispatch_clock_fence_revokes_before_due_timer_has_run(tmp_path):
         assert stopped.is_set()
     finally:
         await channel.close()
+
+
+@pytest.mark.asyncio
+async def test_native_scroll_cannot_be_acknowledged_if_the_queue_rejected_it(tmp_path):
+    channel = action_capture_channel.CaptureChannel(tmp_path / "profile", EXECUTABLE)
+    async with native_host(channel, tmp_path / "profile") as process:
+        await send(process, scoped_message(channel, "ready"))
+        binding = await channel.await_ready(psutil.Process(process.pid))
+        await channel.arm(binding)
+        assert await response(process) == {"arm": True}
+        wheel = scoped_message(
+            channel, "scroll", sequence=1, x=3, y=4, delta_x=0, delta_y=25, delta_mode=0,
+            scroll_size=[300, 150, 300, 900], scroll_rect=[0, 0, 300, 150],
+            scroll_before=[0, 0], scroll_after=[0, 25],
+        )
+        await send(process, wheel)
+
+        def reject(value, proof):
+            assert channel.accept(value, proof) == wheel
+            return False
+
+        with pytest.raises(CaptureRejected):
+            await channel.read_event(reject)

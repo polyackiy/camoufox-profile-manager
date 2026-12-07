@@ -107,8 +107,22 @@ def test_wrong_key_expiry_and_stop_are_not_resumable():
         accepted.accept(event(), signed(event()))
 
 
+def scroll_event(mode=0, delta=25):
+    return {
+        **event(),
+        "kind": "scroll",
+        "delta_x": 0,
+        "delta_y": delta,
+        "delta_mode": mode,
+        "scroll_size": [300, 150, 300, 900],
+        "scroll_rect": [10, 20, 300, 150],
+        "scroll_before": [0, 0],
+        "scroll_after": [0, 25],
+    }
+
+
 def test_scroll_does_not_carry_text_or_dom():
-    value = {**event(), "kind": "scroll", "delta_x": 0, "delta_y": -250, "delta_mode": 0}
+    value = scroll_event()
     assert gate().accept(value, signed(value)) == value
 
 
@@ -133,14 +147,40 @@ def test_message_frames_are_bounded_before_reading_the_body():
     assert read_message(stream) == {"ok": True}
 
 
-@pytest.mark.parametrize("mode,delta", [(0, 250), (1, 3)])
+@pytest.mark.parametrize("mode,delta", [(0, 250.5), (1, 3)])
 def test_scroll_preserves_units_instead_of_treating_lines_as_pixels(mode, delta):
-    value = {**event(), "kind": "scroll", "delta_x": 0, "delta_y": delta, "delta_mode": mode}
+    value = scroll_event(mode, delta)
     assert gate().accept(value, signed(value)) == value
 
 
 @pytest.mark.parametrize("mode,delta", [(2, 1), (True, 3), (1, 61), (0, 2001)])
 def test_scroll_rejects_unknown_units_and_unit_specific_overflow(mode, delta):
-    value = {**event(), "kind": "scroll", "delta_x": 0, "delta_y": delta, "delta_mode": mode}
+    value = scroll_event(mode, delta)
     with pytest.raises(CaptureRejected):
         gate().accept(value, signed(value))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"scroll_size": [False, 150, 300, 900]},
+        {"scroll_size": [300, 150, 300, 1_000_001]},
+        {"scroll_size": [300, 1000, 300, 900]},
+        {"scroll_before": [0, -1]},
+        {"scroll_after": [0, 751]},
+        {"scroll_after": [0, 0]},
+        {"scroll_after": [0, True]},
+        {"scroll_rect": [0, 0, 300, 0]},
+        {"delta_y": -25},
+        {"delta_x": 25, "delta_y": 0},
+        {"scroll_size": [300, 150, 300, 10000], "scroll_after": [0, 2001]},
+        {"selector": "#ignored"},
+    ],
+)
+def test_scroll_rejects_malformed_or_ambiguous_movement(change):
+    value = {**scroll_event(), **change}
+    gate_ = gate()
+    with pytest.raises(CaptureRejected):
+        gate_.accept(value, signed(value))
+    with pytest.raises(CaptureRejected):
+        gate_.accept(event(), signed(event()))

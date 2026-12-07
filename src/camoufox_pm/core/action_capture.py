@@ -100,6 +100,55 @@ def message_proof(key: bytes, challenge: str, value: dict) -> str:
     return hmac.new(key, challenge.encode() + encode_message(value), hashlib.sha256).hexdigest()
 
 
+def _validate_scroll(value: dict) -> None:
+    mode = value["delta_mode"]
+    if type(mode) is not int or mode not in (0, 1):
+        raise CaptureRejected()
+    limit = 2000 if mode == 0 else 60
+    for name in ("delta_x", "delta_y"):
+        delta = value[name]
+        if type(delta) not in (int, float) or not -limit <= delta <= limit:
+            raise CaptureRejected()
+    if not value["delta_x"] and not value["delta_y"]:
+        raise CaptureRejected()
+
+    size = value["scroll_size"]
+    if (
+        type(size) is not list
+        or len(size) != 4
+        or any(type(entry) is not int or not 0 < entry <= 1_000_000 for entry in size)
+    ):
+        raise CaptureRejected()
+    width, height, scroll_width, scroll_height = size
+    limits = (scroll_width - width, scroll_height - height)
+    rect = value["scroll_rect"]
+    if (
+        type(rect) is not list
+        or len(rect) != 4
+        or any(type(entry) is not int or abs(entry) > 1_000_000 for entry in rect)
+        or min(rect[2:]) <= 0
+    ):
+        raise CaptureRejected()
+    positions = (value["scroll_before"], value["scroll_after"])
+    for position in positions:
+        if (
+            type(position) is not list
+            or len(position) != 2
+            or any(
+                type(offset) not in (int, float) or not 0 <= offset <= maximum
+                for offset, maximum in zip(position, limits, strict=True)
+            )
+        ):
+            raise CaptureRejected()
+    before, after = positions
+    if before == after:
+        raise CaptureRejected()
+    for start, end, delta in zip(before, after, (value["delta_x"], value["delta_y"]), strict=True):
+        movement = end - start
+        if abs(movement) > 2000 or (movement != 0 and movement * delta <= 0):
+            raise CaptureRejected()
+
+
 class CaptureGate:
     """One generation, one top-level tab/origin/viewport, no retries or resumption."""
 
@@ -150,14 +199,11 @@ class CaptureGate:
             }
             kind = value.get("kind")
             if kind == "scroll":
-                common |= {"delta_x", "delta_y", "delta_mode"}
-                mode = value.get("delta_mode")
-                if type(mode) is not int or mode not in (0, 1):
-                    raise CaptureRejected()
-                limit = 2000 if mode == 0 else 60
-                for name in ("delta_x", "delta_y"):
-                    if type(value.get(name)) is not int or not -limit <= value[name] <= limit:
-                        raise CaptureRejected()
+                common |= {
+                    "delta_x", "delta_y", "delta_mode", "scroll_before", "scroll_after",
+                    "scroll_size", "scroll_rect",
+                }
+                _validate_scroll(value)
             elif kind != "click":
                 raise CaptureRejected()
             if set(value) != common:

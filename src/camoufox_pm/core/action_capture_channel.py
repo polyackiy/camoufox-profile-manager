@@ -544,11 +544,7 @@ class CaptureChannel:
                     self.accept(value, proof)
                 submitted = submit is None or submit(value, proof)
                 accepted = self._accepted
-                if (
-                    self._stopped
-                    or accepted is None
-                    or (not submitted and accepted["kind"] != "scroll")
-                ):
+                if self._stopped or accepted is None or not submitted:
                     raise CaptureRejected()
                 await self._send({"accepted": True}, self._event_deadline)
                 return accepted

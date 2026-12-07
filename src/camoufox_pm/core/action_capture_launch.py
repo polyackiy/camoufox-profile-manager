@@ -120,7 +120,7 @@ def prepare_capture_addon(
         "content_scripts": [
             {
                 "matches": [pattern],
-                "js": ["content.js"],
+                "js": ["wheel.js", "content.js"],
                 "run_at": "document_idle",
                 "all_frames": False,
             }
@@ -132,6 +132,6 @@ def prepare_capture_addon(
         + json.dumps({"host": host, "generation": generation, "origin": origin})
         + ";"
     )
-    for name in ("background.js", "content.js"):
+    for name in ("background.js", "wheel.js", "content.js"):
         (addon / name).write_bytes((EXTENSION_FILES / name).read_bytes())
     return addon
