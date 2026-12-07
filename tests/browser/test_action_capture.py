@@ -150,10 +150,22 @@ async def test_native_capture_routes_only_selected_trusted_input(local_sites, hu
                         size = tuple(wheel["scroll_size"])
                         rect = tuple(wheel["scroll_rect"])
                         send = await tab.prepare_action(
-                            Scroll(wheel["sequence"], wheel["x"], wheel["y"], mode, before, after, size, rect, (time.time() + 5) * 1000)
+                            Scroll(
+                                wheel["sequence"],
+                                wheel["x"],
+                                wheel["y"],
+                                mode,
+                                before,
+                                after,
+                                size,
+                                rect,
+                                (time.time() + 5) * 1000,
+                            )
                         )
                         await send()
-                        previous = await target.locator("#scroll-region").evaluate("region => region.scrollTop")
+                        previous = await target.locator("#scroll-region").evaluate(
+                            "region => region.scrollTop"
+                        )
                         assert previous == pytest.approx(after[1], abs=0.5)
             finally:
                 await tab.close()
@@ -300,7 +312,9 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
                     arg=position,
                     timeout=8_000,
                 )
-                assert await target.evaluate(SCROLL_REGION_POSITION) == pytest.approx(position, abs=0.5)
+                assert await target.evaluate(SCROLL_REGION_POSITION) == pytest.approx(
+                    position, abs=0.5
+                )
             assert not await prepared.start()
     finally:
         navigation.cancel()

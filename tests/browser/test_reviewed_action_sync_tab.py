@@ -148,8 +148,18 @@ async def test_measured_scrolling_moves_only_the_reviewed_nested_element(local_s
         rect = (0, 0, 300, 150)
 
         def movement(sequence, mode, before, after, lifetime=30):
-            return Scroll(sequence, 25, 30, mode, (0, before), (0, after), size, rect,
-                          (time.time() + lifetime) * 1000)
+            return Scroll(
+                sequence,
+                25,
+                30,
+                mode,
+                (0, before),
+                (0, after),
+                size,
+                rect,
+                (time.time() + lifetime) * 1000,
+            )
+
         tab = await review()
         try:
             pixels = await tab.prepare_action(movement(1, 0, 0, 18))
@@ -231,7 +241,14 @@ async def test_measured_scrolling_moves_only_the_reviewed_nested_element(local_s
         try:
             send = await tab.prepare_action(
                 Scroll(
-                    7, 25, 30, 0, (0, 71), (41, 86), (300, 150, 900, 900), rect,
+                    7,
+                    25,
+                    30,
+                    0,
+                    (0, 71),
+                    (41, 86),
+                    (300, 150, 900, 900),
+                    rect,
                     (time.time() + 30) * 1000,
                 )
             )

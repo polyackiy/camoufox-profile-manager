@@ -216,6 +216,8 @@ this observation stays limited to controlled pages. The prototype supports
 ordinary top-level and nested scrolling regions with matching geometry.
 Regions inside frames or shadow trees, right-to-left scrolling, snap points,
 and direct hits that could hide a closed shadow root fall outside this scope.
+If an inner region reaches its limit and the browser starts scrolling an
+outer region, that chained movement stays local to the leader.
 
 The prepared session has an explicit, internal recovery command. It rechecks
 the originating administrator cookie and the reviewed cohort's leases, revokes

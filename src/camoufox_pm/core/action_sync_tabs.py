@@ -53,22 +53,29 @@ _REVIEWED_HIT = """
     }
 """
 
-_CLICK = "(root, {url, origin, width, height, point, dispatch}) => {" + _REVIEWED_DOCUMENT + """
+_CLICK = (
+    "(root, {url, origin, width, height, point, dispatch}) => {"
+    + _REVIEWED_DOCUMENT
+    + """
     if (point === null) return true;
     const [x, y] = point;
     if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= width || y >= height) {
         return false;
     }
     const hit = document.elementFromPoint(x, y);
-""" + _REVIEWED_HIT + """
+"""
+    + _REVIEWED_HIT
+    + """
     if (dispatch) HTMLElement.prototype.click.call(hit);
     return true;
 }"""
+)
 
 _WHEEL_UTILITIES = (
-    Path(__file__).with_name("action_capture_extension").joinpath("wheel.js").read_text(
-        encoding="utf-8"
-    )
+    Path(__file__)
+    .with_name("action_capture_extension")
+    .joinpath("wheel.js")
+    .read_text(encoding="utf-8")
 )
 _SCROLL = (
     "(root, {url, origin, width, height, point, before, after, size, rect, expires, target}) => {"

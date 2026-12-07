@@ -87,12 +87,20 @@ async def test_measured_wheel_and_trackpad_input_share_click_order():
         "scroll_rect": [10, 20, 300, 150],
     }
     wheel = {
-        **command, "sequence": 1, "delta_mode": 1, "delta_y": 3,
-        "scroll_before": [0, 0], "scroll_after": [0, 57],
+        **command,
+        "sequence": 1,
+        "delta_mode": 1,
+        "delta_y": 3,
+        "scroll_before": [0, 0],
+        "scroll_after": [0, 57],
     }
     trackpad = {
-        **command, "sequence": 3, "delta_mode": 0, "delta_y": 7.5,
-        "scroll_before": [0, 57], "scroll_after": [0, 64.5],
+        **command,
+        "sequence": 3,
+        "delta_mode": 0,
+        "delta_y": 7.5,
+        "scroll_before": [0, 57],
+        "scroll_after": [0, 64.5],
     }
     try:
         assert await run.start()

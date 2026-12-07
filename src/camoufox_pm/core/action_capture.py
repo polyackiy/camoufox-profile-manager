@@ -200,8 +200,13 @@ class CaptureGate:
             kind = value.get("kind")
             if kind == "scroll":
                 common |= {
-                    "delta_x", "delta_y", "delta_mode", "scroll_before", "scroll_after",
-                    "scroll_size", "scroll_rect",
+                    "delta_x",
+                    "delta_y",
+                    "delta_mode",
+                    "scroll_before",
+                    "scroll_after",
+                    "scroll_size",
+                    "scroll_rect",
                 }
                 _validate_scroll(value)
             elif kind != "click":

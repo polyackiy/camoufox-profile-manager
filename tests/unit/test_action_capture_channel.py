@@ -124,9 +124,18 @@ async def test_native_host_can_only_send_events_after_exact_arm(tmp_path):
         await channel.arm(binding)
         assert await response(process) == {"arm": True}
         wheel = scoped_message(
-            channel, "scroll", sequence=1, x=3, y=4, delta_x=0, delta_y=25, delta_mode=0,
-            scroll_size=[300, 150, 300, 900], scroll_rect=[0, 0, 300, 150],
-            scroll_before=[0, 0], scroll_after=[0, 25],
+            channel,
+            "scroll",
+            sequence=1,
+            x=3,
+            y=4,
+            delta_x=0,
+            delta_y=25,
+            delta_mode=0,
+            scroll_size=[300, 150, 300, 900],
+            scroll_rect=[0, 0, 300, 150],
+            scroll_before=[0, 0],
+            scroll_after=[0, 25],
         )
         await send(process, wheel)
 
@@ -356,9 +365,18 @@ async def test_native_scroll_cannot_be_acknowledged_if_the_queue_rejected_it(tmp
         await channel.arm(binding)
         assert await response(process) == {"arm": True}
         wheel = scoped_message(
-            channel, "scroll", sequence=1, x=3, y=4, delta_x=0, delta_y=25, delta_mode=0,
-            scroll_size=[300, 150, 300, 900], scroll_rect=[0, 0, 300, 150],
-            scroll_before=[0, 0], scroll_after=[0, 25],
+            channel,
+            "scroll",
+            sequence=1,
+            x=3,
+            y=4,
+            delta_x=0,
+            delta_y=25,
+            delta_mode=0,
+            scroll_size=[300, 150, 300, 900],
+            scroll_rect=[0, 0, 300, 150],
+            scroll_before=[0, 0],
+            scroll_after=[0, 25],
         )
         await send(process, wheel)
 

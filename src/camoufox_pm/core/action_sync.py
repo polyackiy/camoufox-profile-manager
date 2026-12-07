@@ -260,7 +260,9 @@ class ActionRun:
         finally:
             self._sending -= 1
 
-    async def _work(self, target: Target, queue: asyncio.Queue[tuple[Action, float] | None]) -> None:
+    async def _work(
+        self, target: Target, queue: asyncio.Queue[tuple[Action, float] | None]
+    ) -> None:
         while (waiting := await queue.get()) is not None:
             item, deadline = waiting
             remaining = deadline - asyncio.get_running_loop().time()
