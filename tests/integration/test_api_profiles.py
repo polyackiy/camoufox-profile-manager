@@ -1,6 +1,7 @@
 """Integration tests for the profiles API."""
 
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 
@@ -282,6 +283,32 @@ async def test_preset_catalogue_is_listed(client):
     assert first["id"].startswith("windows:")
     assert first["os"] == "windows"
     assert first["screen"]
+
+
+@pytest.mark.parametrize("preset_id", [None, "windows:0"], ids=["automatic", "preset"])
+async def test_created_profile_uses_managed_storage_when_started_elsewhere(
+    client, monkeypatch, tmp_path, preset_id
+):
+    # A desktop shortcut can start the app outside its managed data directory.
+    startup = tmp_path / "desktop shortcut cwd"
+    startup.mkdir()
+    monkeypatch.chdir(startup)
+    monkeypatch.setattr(fingerprint_store, "can_resolve", lambda: True)
+    monkeypatch.setattr(fingerprint_store, "resolve", lambda *a, **k: dict(WINDOWS_PIN))
+
+    created = await client.post(
+        "/api/profiles", json={"name": "Managed profile", "fingerprint_preset": preset_id}
+    )
+    assert created.status_code == 201
+    body = created.json()
+    exported = await client.get(f"/api/profiles/{body['id']}/export")
+    assert exported.status_code == 200, exported.text
+
+    expected = get_profile_manager().profiles_dir.resolve() / f"profile_{body['id']}"
+    assert Path(body["storage_path"]) == expected
+    assert expected.is_dir()
+    assert not (startup / "data").exists()
+    assert (body["fingerprint"] is not None) == (preset_id is not None)
 
 
 @pytest.mark.browser

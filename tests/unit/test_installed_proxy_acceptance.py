@@ -357,7 +357,8 @@ def test_installed_failure_exports_only_fixed_phase_and_error_type(tmp_path, mon
     monkeypatch.setattr(harness, "sync_playwright", lambda: context)
     monkeypatch.setattr(harness, "package_identity", lambda: {"format": ".dmg", "sha256": "0" * 64})
 
-    def failed_device(*args):
+    def failed_device(work, *_args, startup_dir):
+        assert startup_dir.is_dir() and startup_dir != work
         raise RuntimeError("password=synthetic-private-api-response")
 
     monkeypatch.setattr(harness, "Device", failed_device)

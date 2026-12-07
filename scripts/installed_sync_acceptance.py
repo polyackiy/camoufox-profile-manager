@@ -497,9 +497,17 @@ def delete_native_slot(owner_id, slot):
 
 class Device:
     def __init__(
-        self, work, browser, certificate, vault_kind="encrypted_file", *, native_control=None
+        self,
+        work,
+        browser,
+        certificate,
+        vault_kind="encrypted_file",
+        *,
+        native_control=None,
+        startup_dir=None,
     ):
         self.work = work
+        self.startup_dir = startup_dir if startup_dir is not None else work
         self.browser = browser
         self.native_control = native_control
         self.vault_kind = vault_kind
@@ -528,7 +536,7 @@ class Device:
     def start(self):
         self.process = subprocess.Popen(
             [str(self.executable)],
-            cwd=self.work,
+            cwd=self.startup_dir,
             env=self.environment,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

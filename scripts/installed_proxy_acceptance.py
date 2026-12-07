@@ -316,6 +316,33 @@ def profile_for(device, fixture, ca, report=None):
     return profile["id"]
 
 
+def verify_profile_creation(device):
+    """Use the packaged form and back up each profile from managed storage."""
+    profile_root = (device.work / "data" / "profiles").resolve()
+    for mode, preset in (("automatic", ""), ("preset", "windows:0")):
+        device.page.get_by_role("button", name="New profile", exact=True).click()
+        dialog = device.page.get_by_role("dialog", name="New profile", exact=True)
+        dialog.get_by_label("Name", exact=True).fill(f"CI profile storage {mode}")
+        dialog.get_by_text("Advanced browser and fingerprint settings", exact=True).click()
+        dialog.get_by_label("Device preset", exact=True).select_option(preset)
+        with device.page.expect_response(
+            lambda response: (
+                response.url == device.origin + "/api/v1/profiles"
+                and response.request.method == "POST"
+            )
+        ) as created:
+            dialog.get_by_role("button", name="Create profile", exact=True).click()
+        response = created.value
+        assert response.status == 201
+        profile = response.json()
+        assert (profile["fingerprint"] is not None) == bool(preset)
+        expected = profile_root / f"profile_{profile['id']}"
+        assert Path(profile["storage_path"]) == expected and expected.is_dir()
+        prepare_profile_backup(device, profile["id"])
+        dialog.wait_for(state="hidden")
+    assert not (device.startup_dir / "data").exists()
+
+
 def has_path(events, path):
     return any(
         event[0] == "origin" and urlsplit(event[1].split()[1].decode("ascii")).path == path
@@ -662,7 +689,9 @@ def main():
                 browser = playwright.chromium.launch()
                 try:
                     phase = "installed-startup"
-                    device = Device(work / "manager", browser, certs[0])
+                    startup = work / "desktop shortcut"
+                    startup.mkdir()
+                    device = Device(work / "manager", browser, certs[0], startup_dir=startup)
                     result["manager_version"] = public_version(
                         device.call("/system/info")["data"]["version"]
                     )
@@ -670,6 +699,9 @@ def main():
                     result["browser_version"] = public_version(browser_status["version"])
                     # Assert this is the packaged UI, not a dev server.
                     device.page.get_by_role("button", name="New profile", exact=True).wait_for()
+                    phase = "profile-creation"
+                    verify_profile_creation(device)
+                    result["profile_creation"] = {"automatic": True, "preset": True}
                     phase = "backup-diagnostic"
                     skipped = device.call(
                         "/system/backups", {"profile_ids": ["diagnostic-missing-profile"]}
