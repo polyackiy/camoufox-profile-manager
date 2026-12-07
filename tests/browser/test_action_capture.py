@@ -1,9 +1,11 @@
 """Developer gate: actual upstream extension/native host, two disposable browsers."""
 
 import asyncio
+import json
 import os
 import queue
 import time
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,6 +13,7 @@ import pytest
 from camoufox import AsyncCamoufox
 from scripts.action_sync_probe import capture_probe
 
+from camoufox_pm.core.action_capture import encode_message, message_proof
 from camoufox_pm.core.action_sync import Scroll
 from camoufox_pm.core.action_sync_tabs import ReviewedTab
 from camoufox_pm.core.models import BrowserSettings, Profile
@@ -208,14 +211,125 @@ async def test_a_copied_extension_and_key_cannot_change_the_bound_profile(local_
             assert broker.events.empty()
 
 
+PHYSICAL_DEVICE = os.environ.get("CPM_ACTION_PHYSICAL_DEVICE")
+PHYSICAL_SCROLL_TIMEOUT = 25_000
+
+
+async def label_physical_window(page, role):
+    await page.evaluate(
+        """role => {
+            document.title = role;
+            const heading = document.createElement('h1');
+            heading.textContent = role;
+            const prompt = document.createElement('p');
+            prompt.id = 'scroll-prompt';
+            prompt.textContent = role === 'LEADER' ? 'Wait for the prompt.' : 'Watch this window.';
+            document.body.prepend(heading, prompt);
+            const region = document.querySelector('#scroll-region');
+            Object.assign(region.style, {
+                left: '32px', top: '220px', width: '450px', height: '230px',
+                outline: 'solid 3px #145cac', background: '#eaf3ff',
+            });
+            region.innerHTML = Array.from({length: 70}, (_, i) =>
+                `<em style="display:block;padding:18px;border-bottom:1px solid #aeb9ca">
+                 Scroll here · ${i + 1}</em>`).join('');
+        }""",
+        role,
+    )
+
+
+async def observe_physical_scroll(page, prompt, direction):
+    previous = await page.evaluate(SCROLL_REGION_POSITION)
+    await page.locator("#scroll-prompt").evaluate("(node, text) => node.textContent = text", prompt)
+    print(prompt, flush=True)
+    await page.wait_for_function(
+        """({previous, direction}) => {
+            const region = document.querySelector('#scroll-region');
+            return (region.scrollTop - previous) * direction > 1 &&
+              performance.now() - Number(region.dataset.movedAt) > 400;
+        }""",
+        arg={"previous": previous, "direction": direction},
+        timeout=PHYSICAL_SCROLL_TIMEOUT,
+    )
+    return await page.evaluate(SCROLL_REGION_POSITION)
+
+
+async def exercise_physical_scroll(source, target):
+    await source.bring_to_front()
+    steps = [("Scroll down slowly in the blue area, then wait.", 1)]
+    if PHYSICAL_DEVICE == "trackpad":
+        steps.append(("Swipe down quickly once. Lift your fingers and let the scroll settle.", 1))
+    steps.append(("Scroll up in the blue area, then wait.", -1))
+    for prompt, direction in steps:
+        position = await observe_physical_scroll(source, prompt, direction)
+        await target.wait_for_function(
+            f"goal => Math.abs({SCROLL_REGION_POSITION} - goal) <= 0.5",
+            arg=position,
+            timeout=8_000,
+        )
+        assert await target.evaluate("scrollY") == 0
+        print("Follower matched the leader.", flush=True)
+    return await target.evaluate(SCROLL_REGION_POSITION)
+
+
+async def verify_closed_profile_archives(manager, profile_id, markers, root):
+    from camoufox_pm.core.backups import ProfileBackupManager
+    from camoufox_pm.core.profile_operations import (
+        profile_data_path,
+        profile_operation,
+        run_file_operation,
+    )
+    from camoufox_pm.core.update_permissions import create_private_directory
+    from camoufox_pm.sync.runtime import installed_compatibility
+    from camoufox_pm.sync.snapshots import build_snapshot
+
+    create_private_directory(root)
+    exported = await manager.export_profile(profile_id, root / "export.zip")
+    manager_backups = ProfileBackupManager(manager)
+    backups = await manager_backups.create_backups([profile_id])
+    assert not backups["skipped"]
+    [backup] = backups["backups"]
+    snapshot = root / "snapshot.zip"
+    async with profile_operation(manager, profile_id) as profile:
+        await run_file_operation(
+            build_snapshot,
+            profile,
+            profile_data_path(manager, profile),
+            snapshot,
+            installed_compatibility(),
+        )
+    for path in (exported, manager_backups.directory / f"{backup['id']}.zip", snapshot):
+        with zipfile.ZipFile(path) as archive:
+            assert any(item.endswith("/cookies.sqlite") for item in archive.namelist())
+            for name in archive.namelist():
+                content = archive.read(name)
+                if any(marker in content or marker in name.encode() for marker in markers):
+                    pytest.fail("A closed-profile archive included native capture data")
+
+
 @pytest.mark.browser
-@pytest.mark.parametrize("scenario", ["logout", "recovery", "controller"])
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "logout",
+        "recovery",
+        "controller",
+        pytest.param(
+            "physical",
+            marks=pytest.mark.skipif(
+                PHYSICAL_DEVICE not in ("mouse", "trackpad"),
+                reason="Explicit operator-run test with a mouse or trackpad",
+            ),
+        ),
+    ],
+)
 async def test_manager_routes_reviewed_actions_and_ends_the_session(
     profile_manager, local_sites, monkeypatch, scenario
 ):
     """Use the production channel and lifecycle with a frozen console host."""
     from camoufox_pm.api.principal import Principal
     from camoufox_pm.core import action_sync_service, auth
+    from camoufox_pm.core.action_capture_channel import CaptureChannel
     from camoufox_pm.core.profile_manager import ProfileManager
 
     host = os.environ.get("CPM_CAPTURE_FROZEN_HOST")
@@ -233,6 +347,17 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
 
     monkeypatch.setattr(ProfileManager, "_launch_browser", launch_offline)
     manager = profile_manager
+    physical = scenario == "physical"
+    observed_actions = []
+    if scenario == "recovery":
+        read_event = CaptureChannel.read_event
+
+        async def record_action(self, submit=None):
+            action = await read_event(self, submit)
+            observed_actions.append(action)
+            return action
+
+        monkeypatch.setattr(CaptureChannel, "read_event", record_action)
     actor = Principal("session", username="capture-admin")
     user_id = auth.new_user_id()
     await manager.storage.create_user(user_id, actor.username, "unused-test-hash")
@@ -257,6 +382,8 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
         await page.goto(local_sites.first)
         await page.evaluate(script)
         await page.evaluate(ADD_SCROLL_REGION)
+        if physical:
+            await label_physical_window(page, "LEADER")
         ready.set_result(page)
 
     async def exercise_actions(source, target):
@@ -276,7 +403,7 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
 
     navigation = asyncio.create_task(navigate_leader())
     try:
-        receipt = await manager.launch_browser(follower.id, headless=True)
+        receipt = await manager.launch_browser(follower.id, headless=not physical)
         assert receipt["status"] == "launched"
         assert "CPM_ACTION_CAPTURE_PROBE" not in str(receipt)
         follower_session = manager.browser_sessions.active_sessions[follower.id]
@@ -286,7 +413,9 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
         await target.goto(local_sites.first)
         await target.evaluate(script)
         await target.evaluate(ADD_SCROLL_REGION)
-        if scenario == "controller":
+        if physical:
+            await label_physical_window(target, "FOLLOWER")
+        if scenario in ("controller", "physical"):
             controller = manager.action_controller
             session_id = await controller.prepare(
                 actor,
@@ -294,7 +423,7 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
                 leader_id=leader.id,
                 origin=origin,
                 followers=((follower_session, target),),
-                headless=True,
+                headless=not physical,
             )
             assert session_id is not None
             source = await ready
@@ -313,10 +442,19 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
             assert await target.locator("body").get_attribute("data-clicks") == "0"
             assert await controller.start(actor, session_hash, session_id, binding=review.binding)
             await asyncio.wait_for(phase("running"), 10)
-            await exercise_actions(source, target)
-            assert await controller.stop(actor, session_hash, session_id, pause=True)
+            if physical:
+                position = await exercise_physical_scroll(source, target)
+            else:
+                await exercise_actions(source, target)
+            assert await controller.stop(actor, session_hash, session_id, pause=not physical)
             result = await asyncio.wait_for(phase("stopped"), 12)
-            assert result.reason == "paused"
+            assert result.reason == ("requested" if physical else "paused")
+            if physical:
+                await observe_physical_scroll(source, "Stopped. Scroll down once more.", 1)
+                assert await target.evaluate(SCROLL_REGION_POSITION) == pytest.approx(
+                    position, abs=0.5
+                )
+                print("Follower stayed still after Stop.", flush=True)
             assert not result.uncertain
             assert set(manager.browser_sessions.active_sessions) == {leader.id, follower.id}
             assert not await controller.start(
@@ -328,6 +466,19 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
         ) as prepared:
             source = await ready
             run = await prepared.prepare(prepared.binding, ((follower_session, target),))
+            if scenario == "recovery":
+                key = prepared._channel._key
+                challenge = prepared._channel._challenge
+                await source.context.add_cookies(
+                    [
+                        {
+                            "name": "acceptance_cookie",
+                            "value": "closed-profile",
+                            "url": local_sites.first,
+                            "expires": time.time() + 3600,
+                        }
+                    ]
+                )
             assert await prepared.start()
             position = await exercise_actions(source, target)
             if scenario == "recovery":
@@ -357,6 +508,21 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
                     position, abs=0.5
                 )
             assert not await prepared.start()
+        if scenario == "recovery":
+            assert {action["kind"] for action in observed_actions} == {"click", "scroll"}
+            assert key and challenge
+            markers = {key, key.hex().encode(), challenge.encode()}
+            for action in observed_actions:
+                markers.update(
+                    (
+                        encode_message(action),
+                        json.dumps(action).encode(),
+                        message_proof(key, challenge, action).encode(),
+                    )
+                )
+            await verify_closed_profile_archives(
+                manager, leader.id, markers, manager.data_dir / "capture-archives"
+            )
     finally:
         navigation.cancel()
         await asyncio.gather(navigation, return_exceptions=True)

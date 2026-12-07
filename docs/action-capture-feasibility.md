@@ -81,15 +81,44 @@ SDK startup; host authentication/arming deadlines and the 120-second capture
 lifetime are separate. This is not a claim that underlying SDK/OS launch stalls
 have been repaired.
 
+## Physical wheel and trackpad
+
+Run this from a desktop session with the same paired browser and the frozen
+console helper prepared above. Use one device per run. Set
+`CPM_ACTION_PHYSICAL_DEVICE` to `mouse` for a physical mouse wheel or `trackpad`
+for the touchpad. Ordinary CI skips this operator-run case.
+
+```sh
+CPM_ACTION_CAPTURE_ACCEPTANCE=1 CPM_ACTION_PHYSICAL_DEVICE=trackpad \
+CPM_CAPTURE_FROZEN_HOST="$PWD/dist/cpm-capture-host/cpm-capture-host" \
+uv run --no-sync pytest -q -s --no-network -m browser \
+  tests/browser/test_action_capture.py -k physical
+```
+
+On Windows, set the three environment variables in PowerShell first and use
+`cpm-capture-host.exe` as the executable. Run in the real desktop session on
+Linux so input arrives from the physical device.
+
+1. Wait for the two disposable windows titled **LEADER** and **FOLLOWER**. Hold
+   the pointer over the blue scroll region in **LEADER**.
+2. Follow the prompts on that page. Scroll down slowly. For a trackpad, make
+   one quick downward gesture and let the momentum finish. Then scroll up.
+   After each prompt, let the movement settle and wait for the next one.
+3. When **Stopped** appears, scroll down once more. The leader should move and
+   the follower should stay still. The test closes both windows when it ends.
+
+Each step allows 25 seconds for input. A successful run matches the nested
+region in both windows, keeps the follower's outer page stationary, and confirms
+that the follower stays still after Stop. Report the OS, Camoufox build, device,
+and pass or the first prompt that failed. The scenario uses disposable local test
+profiles and the source manager with its frozen native helper.
+
 ## Boundaries still blocking a user preview
 
 - [#162](https://github.com/polyackiy/camoufox-profile-manager/issues/162): manager-owned admission, administrator cookie authority, exact live session/tab mappings, private IPC access restrictions, installed-host discovery, ordered playback, bounded I/O and stop/drain integration with workflows, updates and shutdown.
-- Wheel units must remain explicit. Firefox can report lines or pixels, and
-  upstream Camoufox turns an automated wheel command into native notches. The
-  test's wheel-capture fixture does not implement follower scrolling or convert arbitrary
-  manual wheels, trackpads, nested scrollers or different site layouts. A
-  unit-aware playback adapter and actual manual-device acceptance are required
-  before enabling scrolling in the manager. See [MDN's unit contract](https://developer.mozilla.org/en-US/docs/Web/API/WheelEvent/deltaMode)
+- The loopback adapter now covers line and pixel input in ordinary nested scroll
+  regions with matching geometry. Physical-device and ordinary-site acceptance
+  remain open. See [MDN's unit contract](https://developer.mozilla.org/en-US/docs/Web/API/WheelEvent/deltaMode)
   and the [upstream input implementation](https://github.com/daijro/camoufox/blob/main/browser/additions/juggler/protocol/PageHandler.js).
 - [#163](https://github.com/polyackiy/camoufox-profile-manager/issues/163): explicit paused controller, reviewed origins and compatible viewports, visible selected targets, tab mapping, EN/RU/zh-CN controls and native/security acceptance.
 - No arbitrary attachment to running profiles, physical-device parity, browser
