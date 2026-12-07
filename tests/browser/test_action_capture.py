@@ -513,8 +513,8 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
         await target.wait_for_function("document.body.dataset.clicks === '1'", timeout=8_000)
         await source.mouse.move(400, 270)
         if scenario == "controller":
-            for _ in range(12):
-                await source.mouse.wheel(2, 37)
+            for horizontal in (0, 2, -2) * 4:
+                await source.mouse.wheel(horizontal, 37)
                 await asyncio.sleep(0.018)
         else:
             await source.mouse.wheel(0, 100)

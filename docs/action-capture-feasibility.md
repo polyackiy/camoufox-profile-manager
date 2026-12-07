@@ -102,7 +102,7 @@ Linux so input arrives from the physical device.
 1. Wait for the two disposable windows titled **LEADER** and **FOLLOWER**. Click
    **Start test** in **LEADER** and keep the pointer over its blue scroll region.
 2. Follow the prompts on that page. Start with one or two mouse wheel notches
-   or a short, slow trackpad gesture. For a trackpad, make
+   or a short, slow trackpad gesture. Try ratcheted and free-spinning wheels in separate runs. For a trackpad, make
    one quick downward gesture and let the momentum finish. Then scroll up.
    After each prompt, let the movement settle and wait for the next one.
 3. When **Stopped** appears, scroll down once more. The leader should move and
@@ -118,11 +118,13 @@ profiles and the source manager with its frozen native helper.
 ## Boundaries still blocking a user preview
 
 - [#162](https://github.com/polyackiy/camoufox-profile-manager/issues/162): manager-owned admission, administrator cookie authority, exact live session/tab mappings, private IPC access restrictions, installed-host discovery, ordered playback, bounded I/O and stop/drain integration with workflows, updates and shutdown.
-- The loopback adapter now covers line and pixel input in ordinary nested scroll
-  regions with matching geometry. A minor second axis on the input can be
-  present while only one region moves. Every axis that actually moved must
-  resolve to that same region. Physical-device and ordinary-site acceptance
-  remain open. See [MDN's unit contract](https://developer.mozilla.org/en-US/docs/Web/API/WheelEvent/deltaMode)
+- The loopback adapter uses trusted wheel events and reads the source region's
+  actual scroll offsets. The follower applies those measured offsets after
+  checking its own starting position and geometry. Line and pixel events keep
+  their browser-reported units. Variations in direction on an unavailable axis
+  can accompany real movement on the available axis. Every axis that actually
+  moves must resolve to the same reviewed region. Physical-device and
+  ordinary-site acceptance remain open. See [MDN's unit contract](https://developer.mozilla.org/en-US/docs/Web/API/WheelEvent/deltaMode)
   and the [upstream input implementation](https://github.com/daijro/camoufox/blob/main/browser/additions/juggler/protocol/PageHandler.js).
 - [#163](https://github.com/polyackiy/camoufox-profile-manager/issues/163): explicit paused controller, reviewed origins and compatible viewports, visible selected targets, tab mapping, EN/RU/zh-CN controls and native/security acceptance.
 - No arbitrary attachment to running profiles, physical-device parity, browser
