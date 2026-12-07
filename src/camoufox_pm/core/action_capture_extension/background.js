@@ -1,8 +1,7 @@
 /* Only this privileged background talks to native messaging. No external listener. */
 const config = CPM_CAPTURE_CONFIG;
 let native = null;
-let armed = false;
-let bound = null, documentId = null, sequence = 0, stopped = false;
+let bound = null, documentId = null, sequence = 0, stopped = false, armed = false;
 function stop() {
   if (stopped) return;
   stopped = true;
@@ -11,20 +10,20 @@ function stop() {
 }
 function connect() {
   native = browser.runtime.connectNative(config.host);
-  native.onDisconnect.addListener(stop);
-  native.onMessage.addListener((message) => {
-    if (message.accepted === true && !stopped) return;
-    if (message.arm === true && bound !== null && !stopped) {
-      browser.tabs.sendMessage(bound, {
-        kind: 'arm', generation: config.generation, document: documentId,
-      }, {frameId: 0}).then((response) => {
-        if (stopped) return;
-        if (response?.armed !== true) { stop(); return; }
-        native.postMessage({kind: 'armed', generation: config.generation});
-        armed = true;
-      }).catch(stop);
-    } else stop();
-  });
+native.onDisconnect.addListener(stop);
+native.onMessage.addListener((message) => {
+  if (message.accepted === true && !stopped) return;
+  if (message.arm === true && bound !== null && !stopped) {
+    browser.tabs.sendMessage(bound, {
+      kind: 'arm', generation: config.generation, document: documentId,
+    }, {frameId: 0}).then((response) => {
+      if (stopped) return;
+      if (response?.armed !== true || armed) { stop(); return; }
+      native.postMessage({kind: 'armed', tab: bound, generation: config.generation});
+      armed = true;
+    }).catch(stop);
+  } else stop();
+});
 }
 browser.runtime.onMessage.addListener((value, sender) => {
   if (stopped || sender.id !== browser.runtime.id || !sender.tab || sender.frameId !== 0) return;

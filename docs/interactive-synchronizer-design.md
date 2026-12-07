@@ -196,14 +196,30 @@ immutable user ID. It checks current administrator authority and every live
 profile lease from one database snapshot. The prepared leader has one owner-only
 socket or named pipe. The host proves its PID and ancestry against the actual
 manager-owned browser process and profile, and the extension binds arm to the
-foreground document's private nonce. A channel close revokes the run immediately;
-an idle native host also notices closure and disconnects its extension port.
+foreground document's private nonce. Start waits for the signed acknowledgement
+that the selected tab installed its input listeners. A channel close revokes
+the run immediately. An idle native host also notices closure and disconnects
+its extension port.
 
 The first playback adapter is limited to loopback test pages. It runs a guarded
 synthetic click in the pinned document. Its final checks cover the document, exact
 URL, origin, view size and hit target together. A privileged adapter and manual
 pointer and wheel acceptance are required before using arbitrary sites. Closed
 admission remains held if an already submitted command has not settled.
+
+The loopback wheel adapter observes movement after a trusted wheel input in the
+leader. It preserves the native unit and forwards bounded changes in one
+scroll region's actual position. The follower checks the region's bounds,
+starting position, document and hit again during the final evaluation. It
+applies a single instant scroll with no native wheel or delayed follow-up.
+A canceled wheel, different region, expired action or changed document rejects
+the action. Page code can move its own scroll region during real input, so
+this observation stays limited to controlled pages. The prototype supports
+ordinary top-level and nested scrolling regions with matching geometry.
+Regions inside frames or shadow trees, right-to-left scrolling, snap points,
+and direct hits that could hide a closed shadow root fall outside this scope.
+If an inner region reaches its limit and the browser starts scrolling an
+outer region, that chained movement stays local to the leader.
 
 The prepared session has an explicit, internal recovery command. It rechecks
 the originating administrator cookie and the reviewed cohort's leases, revokes

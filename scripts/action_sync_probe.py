@@ -29,6 +29,7 @@ from camoufox_pm.core.action_capture import (
     decode_message,
     encode_message,
     message_proof,
+    validate_arm_ack,
 )
 from camoufox_pm.core.action_capture_launch import native_registration, prepare_capture_addon
 from camoufox_pm.core.update_permissions import create_private_directory
@@ -152,8 +153,9 @@ class ProbeBroker:
                     expires_at=time.monotonic() + 120,
                 )
                 peer.send_bytes(encode_message({"arm": True}))
-                confirmation, _ = self._receive(peer)
-                if confirmation != {"kind": "armed", "generation": self.generation}:
+                armed, _ = self._receive(peer)
+                validate_arm_ack(armed, self.generation, ready["tab"])
+                if browser_ancestor(hello["pid"], self.profile, self.executable) != identity:
                     raise CaptureRejected()
                 peer.send_bytes(encode_message({"accepted": True}))
                 self.armed.set()
