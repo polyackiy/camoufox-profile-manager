@@ -22,9 +22,8 @@ Self-hosted менеджер профилей антидетект-браузе�
 > [Результаты установки и ограничения покрытия](docs/desktop-acceptance.md).
 > Миграция Chrome остаётся экспериментальной.
 >
-> В `main` уже есть новые функции для общего релиза 0.7.0.
-> [Статус разработки и приоритеты](docs/roadmap.md#delivery-status-after-060)
-> уточняют, что доступно в установщиках 0.6.0 и что войдёт в следующий выпуск.
+> Список изменений по версиям доступен в [журнале изменений](CHANGELOG.md),
+> приоритеты разработки описаны в [дорожной карте](docs/roadmap.md).
 
 ![Список профилей](docs/assets/screenshot-profiles.png)
 
@@ -197,7 +196,7 @@ uv run python -c "from cryptography.fernet import Fernet; print(Fernet.generate_
 | Документ | О чём |
 | -------- | ----- |
 | [docs/getting-started.ru.md](docs/getting-started.ru.md) | Установка готового приложения и первые шаги |
-| [docs/automation.md](docs/automation.md) | Сценарии автоматизации, расписания и отмена (в main, для общего релиза 0.7.0) |
+| [docs/automation.md](docs/automation.md) | Сценарии автоматизации, расписания и отмена |
 | [docs/cli.md](docs/cli.md) | Все команды и флаги |
 | [docs/api.md](docs/api.md) | REST API, эндпоинт за эндпоинтом |
 | [docs/profile-settings.md](docs/profile-settings.md) | Что делает каждая настройка, как устроено закрепление машины и чего Camoufox не умеет |

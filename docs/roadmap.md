@@ -187,8 +187,7 @@ order of how much they would hurt if left alone:
 
 - PyPI package once the browser-binary bootstrap is smoothed out.
 - Published Docker images.
-- Community localization beyond English, Russian and Simplified Chinese (Russian
-  is merged for the upcoming combined release).
+- Community localization beyond English, Russian and Simplified Chinese.
 - PostgreSQL storage for larger deployments.
 - Encrypted profile archives, so an export is not as sensitive as the account.
 

@@ -150,7 +150,7 @@ OIDC rather than a PyPI API token. Desktop installation does not require PyPI.
 
 ## Current public tracking
 
-- [Published stable 0.6.0](https://github.com/polyackiy/camoufox-profile-manager/releases/tag/v0.6.0)
+- [Latest stable release](https://github.com/polyackiy/camoufox-profile-manager/releases/latest)
 - [Signing and notarization #61](https://github.com/polyackiy/camoufox-profile-manager/issues/61) — closed as not planned; releases remain unsigned
 - [Clean-system acceptance #62](https://github.com/polyackiy/camoufox-profile-manager/issues/62) — closed by maintainer acceptance; recorded coverage limits remain
 - [Verified automatic updates #63](https://github.com/polyackiy/camoufox-profile-manager/issues/63) (production trust and signed acceptance remain open)

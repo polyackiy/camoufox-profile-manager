@@ -203,5 +203,15 @@ The first playback adapter is limited to loopback test pages. It runs a guarded
 synthetic click in the pinned document. Its final checks cover the document, exact
 URL, origin, view size and hit target together. A privileged adapter and manual
 pointer and wheel acceptance are required before using arbitrary sites. Closed
-admission remains held if an already submitted command has not settled. A bounded
-operator recovery flow that proves the owned transport stopped remains open.
+admission remains held if an already submitted command has not settled.
+
+The prepared session has an explicit, internal recovery command. It rechecks
+the originating administrator cookie and the reviewed cohort's leases, revokes
+input, and starts closing only those exact browser instances. The existing
+owned close tasks keep running if a caller times out or cancels. A subsequent
+request with a current cookie reports the same closure attempt as pending,
+closed or unconfirmed. An interrupted send is recorded as uncertain. Admission
+remains held through playback drain and scoped teardown. If exit remains
+unconfirmed, the browser stays tracked with its lease for ordinary Close
+recovery. An SDK that never returns leaves that browser pending. Regular Stop
+still drains the run and leaves the browsers open.

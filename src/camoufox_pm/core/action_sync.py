@@ -133,6 +133,7 @@ class ActionRun:
         self._queues = [asyncio.Queue[tuple[Click, float] | None](capacity) for _ in targets]
         self._workers: set[asyncio.Task[None]] = set()
         self._operations: set[asyncio.Task[None]] = set()
+        self._sending = 0
         self._state: Literal["paused", "starting", "running", "draining", "stopped"] = "paused"
         self.reason: StopReason | None = None
         self.uncertain = False
@@ -226,7 +227,11 @@ class ActionRun:
             return
         # From here the adapter may have dispatched a command. Its return is
         # the only completion acknowledgement, even when a waiter times out.
-        await send()
+        self._sending += 1
+        try:
+            await send()
+        finally:
+            self._sending -= 1
 
     async def _work(self, target: Target, queue: asyncio.Queue[tuple[Click, float] | None]) -> None:
         while (waiting := await queue.get()) is not None:
@@ -286,6 +291,12 @@ class ActionRun:
             if self._workers:
                 queue.put_nowait(None)
         self._finish_if_drained()
+
+    def stop_for_recovery(self) -> None:
+        """Closing a transport can interrupt a send whose outcome is unknown."""
+        if self._sending:
+            self.uncertain = True
+        self.stop_accepting()
 
     async def stop(self, *, timeout: float) -> bool:
         """Wait for owned dispatches. Timeout or caller cancellation keeps ownership."""

@@ -56,6 +56,17 @@ async def test_authorizes_the_exact_bound_cohort(storage, cohort):
     assert not await bound.authorize(cohort)
 
 
+async def test_recovery_request_requires_the_originating_cookie(storage, cohort):
+    authority = await _authenticate(storage)
+    another_session = hash_token("second-cookie-for-the-same-administrator")
+    await storage.create_session(another_session, "admin-id", datetime.now() + timedelta(hours=1))
+    assert authority.matches_request(ACTOR, SESSION_HASH)
+    assert not authority.matches_request(ACTOR, another_session)
+    assert not authority.matches_request(Principal("legacy_api_key", "Admin"), SESSION_HASH)
+    assert not authority.matches_request(Principal("session", "Backup"), SESSION_HASH)
+    assert not authority.matches_request(ACTOR, "α" * 64)
+
+
 @pytest.mark.parametrize(
     ("principal", "session_hash"),
     [

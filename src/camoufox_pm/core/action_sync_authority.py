@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import re
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
@@ -61,6 +62,18 @@ class ActionSyncAuthority:
     async def is_authenticated(self) -> bool:
         """Recheck the original administrator cookie during preparation."""
         return await self._valid_for(())
+
+    def matches_request(self, principal: Principal | None, session_hash: str | None) -> bool:
+        """Match a new request to the original login before consulting storage."""
+        return bool(
+            principal is not None
+            and principal.kind == "session"
+            and principal.role == "administrator"
+            and principal.username == self._username
+            and session_hash is not None
+            and re.fullmatch(r"[0-9a-f]{64}", session_hash)
+            and hmac.compare_digest(session_hash, self._session_hash)
+        )
 
     async def bind_sessions(
         self, sessions: tuple[BrowserSession, ...]

@@ -35,9 +35,8 @@ security features. See [signing status and limitations](signing.md).
 
 ## First profile
 
-The upcoming **0.7.0** adds Russian UI and the shorter setup checklist described
-below; the current 0.6.0 installers have English and Simplified Chinese. Choose
-**Language** at the bottom of the sidebar (also available before login). The
+The manager is available in English, Russian and Simplified Chinese. Choose
+**Language** at the bottom of the sidebar or before signing in. The
 manager remembers your choice when local storage is available. Interface language
 never changes a profile's fingerprint languages, timezone, cookies or settings.
 

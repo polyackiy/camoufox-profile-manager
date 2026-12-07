@@ -158,8 +158,9 @@ async def test_a_copied_extension_and_key_cannot_change_the_bound_profile(local_
 
 
 @pytest.mark.browser
-async def test_manager_routes_a_reviewed_click_and_revokes_on_logout(
-    profile_manager, local_sites, monkeypatch
+@pytest.mark.parametrize("recover", [False, True], ids=["logout", "recovery"])
+async def test_manager_routes_a_reviewed_click_and_ends_the_session(
+    profile_manager, local_sites, monkeypatch, recover
 ):
     """Use the production channel and lifecycle with a frozen console host."""
     from camoufox_pm.api.principal import Principal
@@ -224,12 +225,23 @@ async def test_manager_routes_a_reviewed_click_and_revokes_on_logout(
             assert await prepared.start()
             await source.locator("#go").click()
             await target.wait_for_function("document.body.dataset.clicks === '1'", timeout=8_000)
-            assert await manager.storage.delete_session(session_hash)
-            await asyncio.wait_for(run.stopped.wait(), 5)
-            assert run.reason == "authority_lost"
+            if recover:
+                async with asyncio.timeout(30):
+                    while (status := await prepared.recover(actor, session_hash)) == "pending":
+                        continue
+                assert status == "closed"
+                assert run.stopped.is_set()
+                assert not manager.browser_sessions.active_sessions
+                assert await manager.storage.get_lease(leader.id) == (None, None)
+                assert await manager.storage.get_lease(follower.id) == (None, None)
+            else:
+                assert await manager.storage.delete_session(session_hash)
+                await asyncio.wait_for(run.stopped.wait(), 5)
+                assert run.reason == "authority_lost"
+                assert await prepared.recover(actor, session_hash) == "unavailable"
+                await source.locator("#go").click()
+                assert await target.locator("body").get_attribute("data-clicks") == "1"
             assert not await prepared.start()
-            await source.locator("#go").click()
-            assert await target.locator("body").get_attribute("data-clicks") == "1"
     finally:
         navigation.cancel()
         await asyncio.gather(navigation, return_exceptions=True)
