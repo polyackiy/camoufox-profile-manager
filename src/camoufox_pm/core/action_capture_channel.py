@@ -485,7 +485,7 @@ class CaptureChannel:
             return binding
 
     async def arm(self, binding: CaptureBinding) -> None:
-        """Arm the exact reviewed binding only. A mismatch ends this generation."""
+        """Wait until the reviewed document confirms its listeners are attached."""
         with self._guard():
             binding.validate()
             if (
@@ -509,7 +509,13 @@ class CaptureChannel:
             self._event_deadline = self._loop.time() + self._session_timeout
             self._expiry.cancel()
             self._expiry = self._loop.call_at(self._event_deadline, self.stop)
-            await self._send({"arm": True}, self._event_deadline)
+            deadline = min(self._event_deadline, self._loop.time() + _RESPONSE_SECONDS)
+            await self._send({"arm": True}, deadline)
+            confirmation, _ = await self._receive(deadline)
+            if confirmation != {"kind": "armed", "generation": self.generation}:
+                raise CaptureRejected()
+            self._live_browser()
+            await self._send({"accepted": True}, deadline)
 
     def accept(self, value: dict, proof: str) -> dict:
         """Advance the gate only while submitting this particular received event."""

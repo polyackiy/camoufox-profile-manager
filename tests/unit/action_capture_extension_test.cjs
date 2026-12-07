@@ -5,35 +5,55 @@ const path = require('node:path');
 const root = path.resolve(__dirname, '../../src/camoufox_pm/core/action_capture_extension');
 const documentId = '07'.repeat(16);
 const event = () => ({listeners: [], addListener(fn) { this.listeners.push(fn); }});
-let nativeMessages = [], stopped = false, sent = [];
-const native = {onDisconnect:event(),onMessage:event(),postMessage(v){nativeMessages.push(v)},disconnect(){stopped=true}};
-const browser = {runtime:{id:'addon',connectNative(){return native},onMessage:event()},tabs:{onRemoved:event(),onCreated:event(),onActivated:event(),onUpdated:event(),sendMessage(tab,v){sent.push(v);return Promise.resolve({armed:true})}}};
-vm.runInNewContext(fs.readFileSync(path.join(root,'background.js'),'utf8'),{CPM_CAPTURE_CONFIG:{host:'host',generation:'g',origin:'https://site.test'},browser,URL});
-const receive=browser.runtime.onMessage.listeners[0];
-const sender={id:'addon',frameId:0,url:'https://site.test/?private',tab:{id:8,active:true}};
-receive({kind:'ready',document:documentId,width:900,height:700},sender);
-assert.equal(nativeMessages.length,1);
-native.onMessage.listeners[0]({arm:true});
-receive({kind:'click',generation:'g',document:documentId,width:900,height:700,x:10,y:20},sender);
-assert.equal(nativeMessages.length,2);
-native.onMessage.listeners[0]({accepted:true});
-assert.equal(stopped,false,'Acknowledgement must not disconnect the capture stream');
-receive({kind:'scroll',generation:'g',document:documentId,width:900,height:700,x:10,y:20,delta_x:0,delta_y:100},sender);
-assert.equal(nativeMessages.length,3);
-assert.equal(nativeMessages[2].sequence,2);
-assert.equal(nativeMessages[2].document,undefined);
-assert.equal(sent[0].document,documentId);
-assert.equal(nativeMessages[2].origin,'https://site.test');
-assert.equal(JSON.stringify(nativeMessages).includes('private'),false);
-for(const other of [{...sender,id:'different'},{...sender,frameId:3}]) {
- receive({kind:'click',generation:'g'},other);
+async function testBackground() {
+  let nativeMessages = [], stopped = false, sent = [];
+  const native = {onDisconnect:event(),onMessage:event(),postMessage(v){nativeMessages.push(v)},disconnect(){stopped=true}};
+  let confirmArm;
+  const browser = {
+    runtime: {id:'addon', connectNative(){return native}, onMessage:event()},
+    tabs: {
+      onRemoved:event(), onCreated:event(), onActivated:event(), onUpdated:event(),
+      sendMessage(_tab, value) {
+        sent.push(value);
+        if (value.kind === 'arm') return new Promise(resolve => { confirmArm = resolve; });
+        return Promise.resolve();
+      }
+    }
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(root,'background.js'),'utf8'),{CPM_CAPTURE_CONFIG:{host:'host',generation:'g',origin:'https://site.test'},browser,URL});
+  const receive=browser.runtime.onMessage.listeners[0];
+  const sender={id:'addon',frameId:0,url:'https://site.test/?private',tab:{id:8,active:true}};
+  receive({kind:'ready',document:documentId,width:900,height:700},sender);
+  assert.equal(nativeMessages.length,1);
+  native.onMessage.listeners[0]({arm:true});
+  receive({kind:'click',generation:'g',document:documentId,width:900,height:700,x:10,y:20},sender);
+  assert.equal(nativeMessages.length,1, 'No input or acknowledgement before the content listener is armed');
+  confirmArm({armed:true});
+  await Promise.resolve();
+  assert.equal(nativeMessages[1].kind,'armed');
+  assert.equal(nativeMessages[1].generation,'g');
+  receive({kind:'click',generation:'g',document:documentId,width:900,height:700,x:10,y:20},sender);
+  assert.equal(nativeMessages.length,3);
+  native.onMessage.listeners[0]({accepted:true});
+  assert.equal(stopped,false,'Acknowledgement must not disconnect the capture stream');
+  receive({kind:'scroll',generation:'g',document:documentId,width:900,height:700,x:10,y:20,delta_x:0,delta_y:100},sender);
+  assert.equal(nativeMessages.length,4);
+  assert.equal(nativeMessages[3].sequence,2);
+  assert.equal(nativeMessages[3].document,undefined);
+  assert.equal(sent[0].document,documentId);
+  assert.equal(nativeMessages[3].origin,'https://site.test');
+  assert.equal(JSON.stringify(nativeMessages).includes('private'),false);
+  for(const other of [{...sender,id:'different'},{...sender,frameId:3}]) {
+   receive({kind:'click',generation:'g'},other);
+  }
+  assert.equal(nativeMessages.length,4);
+  browser.tabs.onUpdated.listeners[0](8,{url:'https://other.test'});
+  assert.equal(stopped,true);
+  receive({kind:'click',generation:'g'},sender);
+  assert.equal(nativeMessages.length,4);
+  console.log('background acknowledgement, origin, sender/frame and stop contracts passed');
 }
-assert.equal(nativeMessages.length,3);
-browser.tabs.onUpdated.listeners[0](8,{url:'https://other.test'});
-assert.equal(stopped,true);
-receive({kind:'click',generation:'g'},sender);
-assert.equal(nativeMessages.length,3);
-console.log('background acknowledgement, origin, sender/frame and stop contracts passed');
+testBackground().catch(error => { console.error(error); process.exitCode = 1; });
 
 // Opaque shadow hosts can hide editable descendants from composedPath().
 const shadowRoots = new WeakMap(), listeners = new Map(), contentMessages = [];

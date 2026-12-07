@@ -152,6 +152,10 @@ class ProbeBroker:
                     expires_at=time.monotonic() + 120,
                 )
                 peer.send_bytes(encode_message({"arm": True}))
+                confirmation, _ = self._receive(peer)
+                if confirmation != {"kind": "armed", "generation": self.generation}:
+                    raise CaptureRejected()
+                peer.send_bytes(encode_message({"accepted": True}))
                 self.armed.set()
                 self.phase = "capture"
                 while not self.stop_requested.is_set():

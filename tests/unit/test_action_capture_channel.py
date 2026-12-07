@@ -114,6 +114,51 @@ def scoped_message(channel, kind, **fields):
     }
 
 
+async def confirm_arm(channel, binding, process):
+    task = asyncio.create_task(channel.arm(binding))
+    assert await response(process) == {"arm": True}
+    assert not task.done()
+    await send(process, {"kind": "armed", "generation": channel.generation})
+    await asyncio.wait_for(task, 5)
+    assert await response(process) == {"accepted": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("early_event", [False, True], ids=["stale-generation", "early-click"])
+async def test_arm_rejects_another_generation_or_an_input_before_confirmation(
+    tmp_path, early_event
+):
+    channel = action_capture_channel.CaptureChannel(tmp_path / "profile", EXECUTABLE)
+    async with native_host(channel, tmp_path / "profile") as process:
+        await send(process, scoped_message(channel, "ready"))
+        binding = await channel.await_ready(psutil.Process(process.pid))
+        task = asyncio.create_task(channel.arm(binding))
+        assert await response(process) == {"arm": True}
+        value = (
+            scoped_message(channel, "click", sequence=1, x=3, y=4)
+            if early_event
+            else {"kind": "armed", "generation": "stale"}
+        )
+        await send(process, value)
+        with pytest.raises(CaptureRejected):
+            await asyncio.wait_for(task, 5)
+        assert not channel.is_open()
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_arm_fails_closed_at_the_response_deadline(tmp_path, monkeypatch):
+    channel = action_capture_channel.CaptureChannel(tmp_path / "profile", EXECUTABLE)
+    async with native_host(channel, tmp_path / "profile") as process:
+        await send(process, scoped_message(channel, "ready"))
+        binding = await channel.await_ready(psutil.Process(process.pid))
+        monkeypatch.setattr(action_capture_channel, "_RESPONSE_SECONDS", 0.3)
+        task = asyncio.create_task(channel.arm(binding))
+        assert await response(process) == {"arm": True}
+        with pytest.raises(CaptureRejected):
+            await asyncio.wait_for(task, 5)
+        assert not channel.is_open()
+
+
 @pytest.mark.asyncio
 async def test_native_host_can_only_send_events_after_exact_arm(tmp_path):
     channel = action_capture_channel.CaptureChannel(tmp_path / "profile", EXECUTABLE)
@@ -121,8 +166,7 @@ async def test_native_host_can_only_send_events_after_exact_arm(tmp_path):
         await send(process, scoped_message(channel, "ready"))
         binding = await channel.await_ready(psutil.Process(process.pid))
         assert binding == action_capture_channel.CaptureBinding(7, ORIGIN, 900, 700)
-        await channel.arm(binding)
-        assert await response(process) == {"arm": True}
+        await confirm_arm(channel, binding, process)
         wheel = scoped_message(
             channel, "scroll", sequence=1, x=3, y=4, delta_x=0, delta_y=25, delta_mode=0
         )
@@ -231,8 +275,7 @@ async def test_expiry_revokes_armed_capture_and_unblocks_waiting_reader(tmp_path
     channel.on_stop(stop_capture_owner)
     async with native_host(channel, tmp_path / "profile") as process:
         await send(process, scoped_message(channel, "ready"))
-        await channel.arm(await channel.await_ready(psutil.Process(process.pid)))
-        assert await response(process) == {"arm": True}
+        await confirm_arm(channel, await channel.await_ready(psutil.Process(process.pid)), process)
         with pytest.raises(CaptureRejected):
             await asyncio.wait_for(channel.read_event(), 4)
         with pytest.raises(CaptureRejected):
@@ -245,8 +288,7 @@ async def test_stopping_capture_exits_idle_native_host_without_browser_input(tmp
     channel = action_capture_channel.CaptureChannel(tmp_path / "profile", EXECUTABLE)
     async with native_host(channel, tmp_path / "profile") as process:
         await send(process, scoped_message(channel, "ready"))
-        await channel.arm(await channel.await_ready(psutil.Process(process.pid)))
-        assert await response(process) == {"arm": True}
+        await confirm_arm(channel, await channel.await_ready(psutil.Process(process.pid)), process)
         assert not process.stdin.is_closing()
         await channel.close()
         assert await asyncio.wait_for(process.wait(), 5) == 1
