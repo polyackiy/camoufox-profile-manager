@@ -276,7 +276,12 @@ async def exercise_physical_scroll(source, target):
         assert await page.evaluate("document.scrollingElement.scrollHeight > innerHeight")
     steps = [("Scroll down slowly in the blue area, then wait.", 1)]
     if PHYSICAL_DEVICE == "trackpad":
-        steps.append(("Swipe down quickly once. Lift your fingers and let the scroll settle.", 1))
+        steps.append(
+            (
+                "Quickly scroll farther down the list with the trackpad. Lift your fingers and wait.",
+                1,
+            )
+        )
     steps.append(("Scroll up in the blue area, then wait.", -1))
     for prompt, direction in steps:
         position = await observe_physical_scroll(source, prompt, direction)
