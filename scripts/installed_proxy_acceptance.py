@@ -296,18 +296,22 @@ def launched(device, profile_id, arguments, *, fixed_geoip=False, monitor_proxy=
 
 
 def profile_for(device, fixture, ca, report=None):
-    profile = device.call(
-        "/profiles",
-        {
-            "name": "Disposable protocol acceptance",
-            "proxy_config": {
-                "type": fixture.protocol,
-                "server": f"127.0.0.1:{fixture.proxy_port}",
-                "username": fixture.username if fixture.auth else None,
-                "password": fixture.password if fixture.auth else None,
-            },
+    payload = {
+        "name": "Disposable protocol acceptance",
+        "proxy_config": {
+            "type": fixture.protocol,
+            "server": f"127.0.0.1:{fixture.proxy_port}",
+            "username": fixture.username if fixture.auth else None,
+            "password": fixture.password if fixture.auth else None,
         },
-    )
+    }
+    if fixture.protocol == "http" and not fixture.auth:
+        # The first installed case must exercise the SDK's native rendering
+        # subprocess. Its selection otherwise depends on a randomly sampled OS.
+        payload["browser_settings"] = {
+            "os": {"darwin": "macos", "win32": "windows", "linux": "linux"}[sys.platform]
+        }
+    profile = device.call("/profiles", payload)
     trust_profile(profile["storage_path"], ca, device.work / "data")
     # Every synthetic profile is backed up before any browser mutation. This
     # keeps the normal automatic scheduler enabled without a timing race at

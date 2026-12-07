@@ -1,11 +1,14 @@
 """A frozen multiprocessing helper must not start another desktop window."""
 
 import builtins
+import io
+import json
 import multiprocessing
 import runpy
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -81,3 +84,40 @@ def test_helper_dispatch_exits_without_importing_desktop(monkeypatch, arguments)
         runpy.run_path(str(ENTRY_POINT), run_name="__main__")
     assert result.value.code == 0
     assert imports == []
+
+
+def test_sdk_renderer_child_uses_pipes_without_opening_desktop(monkeypatch, capsys):
+    from playwright import sync_api
+
+    probe = MagicMock()
+    browser = probe.return_value.__enter__.return_value.firefox.launch.return_value
+    browser.new_page.return_value.evaluate.return_value = ["test vendor", "test renderer"]
+    monkeypatch.setattr(sync_api, "sync_playwright", probe)
+    monkeypatch.setitem(
+        sys.modules,
+        "camoufox_pm.desktop",
+        SimpleNamespace(
+            main=lambda: pytest.fail("Renderer helper opened desktop"),
+            finish_packaged_desktop=lambda: None,
+        ),
+    )
+    monkeypatch.setattr(sys, "argv", ["camoufox-pm", "-m", "camoucore.camoufox.host_rendering"])
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO(
+            json.dumps(
+                {
+                    "executable_path": "test-executable",
+                    "headless": True,
+                    "env": {},
+                    "prefs": {},
+                }
+            )
+        ),
+    )
+    with pytest.raises(SystemExit) as result:
+        runpy.run_path(str(ENTRY_POINT), run_name="__main__")
+    assert result.value.code == 0
+    assert json.loads(capsys.readouterr().out) == ["test vendor", "test renderer"]
+    browser.close.assert_called_once_with()
