@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+- Create profiles from device presets in the manager's data directory, even when
+  a desktop shortcut starts the app in a different directory (#167).
+
 ### Development
 - Add a disabled, disposable native-messaging capture gate for interactive action
   synchronization (#117, #161). It checks leader profile binding, bounded ordered

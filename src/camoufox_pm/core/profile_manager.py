@@ -115,6 +115,12 @@ class ProfileManager:
             profile.proxy = ProxyConfig(**proxy_config)
             profile.proxy.validate_authentication()
 
+        # Building launch options for a preset reads the profile's storage path.
+        # Assign the managed path first, so that lookup cannot cache the model's
+        # default path relative to the application's working directory.
+        profile_dir = profile_data_path(self, profile)
+        profile.storage_path = str(profile_dir)
+
         # Pin a real device now, if one was chosen. Otherwise the first launch
         # pins a generated fingerprint instead.
         if fingerprint_preset:
@@ -161,7 +167,6 @@ class ProfileManager:
                 )
 
         # Create the profile data directory
-        profile_dir = Path(profile.get_storage_path(str(self.profiles_dir)))
         profile_dir.mkdir(parents=True, exist_ok=True)
 
         # Save the profile to the database
