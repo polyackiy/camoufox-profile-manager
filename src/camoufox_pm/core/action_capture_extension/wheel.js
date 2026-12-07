@@ -1,5 +1,5 @@
 /* One ordinary scroll region, shared by source observation and follower playback. */
-function wheelTarget(hit, deltaX, deltaY) {
+function wheelTarget(hit, deltaX, deltaY, {allowMissingAxis = false} = {}) {
   const root = document.scrollingElement;
   const nearest = (horizontal) => {
     const extent = horizontal ? 'scrollWidth' : 'scrollHeight';
@@ -15,8 +15,8 @@ function wheelTarget(hit, deltaX, deltaY) {
   };
   const horizontal = deltaX !== 0 ? nearest(true) : null;
   const vertical = deltaY !== 0 ? nearest(false) : null;
-  if ((deltaX !== 0 && !horizontal) || (deltaY !== 0 && !vertical) ||
-      (horizontal && vertical && horizontal !== vertical)) return null;
+  if (horizontal && vertical && horizontal !== vertical) return null;
+  if (!allowMissingAxis && ((deltaX !== 0 && !horizontal) || (deltaY !== 0 && !vertical))) return null;
   const target = horizontal || vertical;
   if (!target) return null;
   const style = getComputedStyle(target);

@@ -43,7 +43,8 @@
     }
     const {deltaX, deltaY, mode, size, rect, before, observed, target, point} = wheel;
     const hit = document.elementFromPoint(point.x, point.y);
-    const valid = wheelHitCanBeReviewed(hit) && wheelTarget(hit, deltaX, deltaY) === target &&
+    const valid = wheelHitCanBeReviewed(hit) &&
+      wheelTarget(hit, deltaX, deltaY, {allowMissingAxis: true}) === target &&
       wheelSize(target).every((dimension, axis) => dimension === size[axis]) &&
       wheelRect(target).every((dimension, axis) => dimension === rect[axis]);
     if (!valid) {
@@ -57,7 +58,14 @@
       }
     }
     wheel.observed = null;
-    if (before.every((offset, axis) => offset === observed[axis])) return;
+    const movedX = observed[0] - before[0], movedY = observed[1] - before[1];
+    if (!movedX && !movedY) return;
+    // Input can include noise on an absent axis. Every axis that actually
+    // moved still has to resolve to this same reviewed region.
+    if (wheelTarget(hit, movedX, movedY) !== target) {
+      wheel = null;
+      return;
+    }
     wheel.before = observed;
     send({
       ...point, kind: 'scroll', delta_x: deltaX, delta_y: deltaY, delta_mode: mode,
@@ -79,7 +87,7 @@
         (!deltaX && !deltaY)) return;
     const hit = document.elementFromPoint(point.x, point.y);
     const target = wheelHitCanBeReviewed(hit) && path.includes(hit)
-      ? wheelTarget(hit, deltaX, deltaY) : null;
+      ? wheelTarget(hit, deltaX, deltaY, {allowMissingAxis: true}) : null;
     if (!target) {
       flushWheel();
       wheel = null;

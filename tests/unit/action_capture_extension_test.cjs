@@ -65,7 +65,7 @@ vm.runInNewContext(helpers + '\n' + content, {
   innerWidth:900,innerHeight:700,Element,HTMLElement:Element,HTMLLabelElement,addEventListener(){},
   performance:{now(){return clock}},
   setTimeout(fn){pending=fn; return 1},clearTimeout(){pending=undefined},
-  getComputedStyle(){return {overflowX:'auto',overflowY:'auto',direction:'ltr',
+  getComputedStyle(node){return {overflowX:node.overflowX || 'auto',overflowY:'auto',direction:'ltr',
     scrollSnapType:'none',writingMode:'horizontal-tb'}},
 });
 contentBrowser.runtime.onMessage.listeners[0]({kind:'arm',generation:'g',document:documentId});
@@ -115,7 +115,35 @@ scroll();
 pending();
 assert.equal(contentMessages.at(-1).delta_y,7.5);
 assert.equal(contentMessages.at(-1).scroll_after[1],77.5);
+const diagonal = {...wheel,deltaMode:0,deltaX:0.25,deltaY:7.5};
+listeners.get('wheel')(diagonal);
+scroller.scrollTop = 85;
+scroll();
+assert.equal(typeof pending, 'function', 'A minor horizontal component must not discard real vertical movement');
+pending();
+assert.equal(contentMessages.at(-1).delta_x, 0.25, 'Keep the original wheel input units');
+assert.equal(contentMessages.at(-1).scroll_after[0], 0, 'Only measured movement is replayed');
+assert.equal(contentMessages.at(-1).scroll_after[1], 85);
 const completedCount = contentMessages.length;
+const outerScroller = new Element('section');
+Object.assign(outerScroller, {clientWidth:300, scrollWidth:600});
+scroller.parentElement = outerScroller;
+listeners.get('wheel')(diagonal);
+scroller.scrollTop = 86;
+scroll();
+assert.equal(pending, undefined, 'Two distinct scroll regions must stay rejected');
+assert.equal(contentMessages.length, completedCount);
+scroller.parentElement = null;
+scroller.scrollWidth = 500;
+scroller.overflowX = 'hidden';
+listeners.get('wheel')(diagonal);
+scroller.scrollLeft = 1;
+scroller.scrollTop = 87;
+scroll();
+pending();
+assert.equal(contentMessages.length, completedCount, 'An actual move in an unsupported axis must stay rejected');
+scroller.scrollWidth = 300;
+scroller.scrollLeft = 0;
 const cancelledWheel = {...wheel};
 listeners.get('wheel')(cancelledWheel);
 cancelledWheel.defaultPrevented = true;

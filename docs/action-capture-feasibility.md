@@ -110,14 +110,17 @@ Linux so input arrives from the physical device.
 Each step allows 25 seconds for input. A successful run matches the nested
 region in both windows, keeps the follower's outer page stationary, and confirms
 that the follower stays still after Stop. Report the OS, Camoufox build, device,
-and pass or the first prompt that failed. The scenario uses disposable local test
+and pass or the first prompt that failed. On a timeout, include the one line
+starting with `Scroll diagnostic`. The scenario uses disposable local test
 profiles and the source manager with its frozen native helper.
 
 ## Boundaries still blocking a user preview
 
 - [#162](https://github.com/polyackiy/camoufox-profile-manager/issues/162): manager-owned admission, administrator cookie authority, exact live session/tab mappings, private IPC access restrictions, installed-host discovery, ordered playback, bounded I/O and stop/drain integration with workflows, updates and shutdown.
 - The loopback adapter now covers line and pixel input in ordinary nested scroll
-  regions with matching geometry. Physical-device and ordinary-site acceptance
+  regions with matching geometry. A minor second axis on the input can be
+  present while only one region moves. Every axis that actually moved must
+  resolve to that same region. Physical-device and ordinary-site acceptance
   remain open. See [MDN's unit contract](https://developer.mozilla.org/en-US/docs/Web/API/WheelEvent/deltaMode)
   and the [upstream input implementation](https://github.com/daijro/camoufox/blob/main/browser/additions/juggler/protocol/PageHandler.js).
 - [#163](https://github.com/polyackiy/camoufox-profile-manager/issues/163): explicit paused controller, reviewed origins and compatible viewports, visible selected targets, tab mapping, EN/RU/zh-CN controls and native/security acceptance.

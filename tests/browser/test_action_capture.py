@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 from camoufox import AsyncCamoufox
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from scripts.action_sync_probe import capture_probe
 
 from camoufox_pm.core.action_capture import encode_message
@@ -229,12 +230,17 @@ async def label_physical_window(page, role):
             const prompt = document.createElement('p');
             prompt.id = 'scroll-prompt';
             prompt.textContent = role === 'LEADER' ? 'Wait for the prompt.' : 'Watch this window.';
+            document.querySelector('#go').remove();
             document.body.prepend(heading, prompt);
             document.body.style.minHeight = '2300px';
             const region = document.querySelector('#scroll-region');
             Object.assign(region.dataset, {wheels: 0, scrolls: 0, outerScrolls: 0});
             window.addEventListener('wheel', (event) => {
-                if (event.isTrusted) region.dataset.wheels++;
+                if (event.isTrusted) {
+                    region.dataset.wheels++;
+                    region.dataset.wheelUnit = event.deltaMode;
+                    region.dataset.mixedAxes = Boolean(event.deltaX && event.deltaY);
+                }
             }, true);
             region.addEventListener('scroll', () => region.dataset.scrolls++);
             document.addEventListener('scroll', (event) => {
@@ -270,7 +276,7 @@ async def observe_physical_scroll(page, prompt, direction):
     return await page.evaluate(SCROLL_REGION_POSITION)
 
 
-async def exercise_physical_scroll(source, target):
+async def exercise_physical_scroll(source, target, status):
     await source.bring_to_front()
     for page in (source, target):
         assert await page.evaluate("document.scrollingElement.scrollHeight > innerHeight")
@@ -284,16 +290,34 @@ async def exercise_physical_scroll(source, target):
         )
     steps.append(("Scroll up in the blue area, then wait.", -1))
     for prompt, direction in steps:
-        position = await observe_physical_scroll(source, prompt, direction)
-        await target.wait_for_function(
-            """goal => {
+        try:
+            position = await observe_physical_scroll(source, prompt, direction)
+            await target.wait_for_function(
+                """goal => {
+                    const region = document.querySelector('#scroll-region');
+                    return Math.abs(region.scrollTop - goal) <= 0.5 &&
+                      performance.now() - Number(region.dataset.movedAt) > 250;
+                }""",
+                arg=position,
+                timeout=8_000,
+            )
+        except PlaywrightTimeoutError:
+            evidence = """() => {
                 const region = document.querySelector('#scroll-region');
-                return Math.abs(region.scrollTop - goal) <= 0.5 &&
-                  performance.now() - Number(region.dataset.movedAt) > 250;
-            }""",
-            arg=position,
-            timeout=8_000,
-        )
+                const {wheelUnit, mixedAxes, wheels, scrolls} = region.dataset;
+                return {position: region.scrollTop, outer: scrollY, visibility: document.visibilityState,
+                        wheelUnit, mixedAxes, wheels, scrolls};
+            }"""
+            report = await status()
+            print(
+                f"Scroll diagnostic: phase={report.phase if report else 'unavailable'} "
+                f"reason={report.reason if report else 'unknown'} "
+                f"leader={await source.evaluate(evidence)} follower={await target.evaluate(evidence)}",
+                flush=True,
+            )
+            pytest.fail(
+                "The two test scroll regions did not settle at the same position", pytrace=False
+            )
         assert await source.evaluate("scrollY") == 0
         assert await target.evaluate("scrollY") == 0
         wheels, _, outer_scrolls = await target.evaluate(PHYSICAL_SCROLL_COUNTS)
@@ -466,7 +490,7 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
         await source.locator("#go").click()
         await target.wait_for_function("document.body.dataset.clicks === '1'", timeout=8_000)
         await source.mouse.move(400, 270)
-        await source.mouse.wheel(0, 100)
+        await source.mouse.wheel(2 if scenario == "controller" else 0, 100)
         await source.wait_for_function(SCROLL_REGION_SETTLED, timeout=8_000)
         position = await source.evaluate(SCROLL_REGION_POSITION)
         assert position > 0
@@ -504,9 +528,12 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
             assert session_id is not None
             source = await asyncio.wait_for(ready, timeout=150)
 
+            async def status():
+                return await controller.status(actor, session_hash, session_id)
+
             async def phase(expected):
                 while True:
-                    snapshot = await controller.status(actor, session_hash, session_id)
+                    snapshot = await status()
                     assert snapshot is not None
                     assert snapshot.phase != "failed"
                     if snapshot.phase == expected:
@@ -519,7 +546,7 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
             assert await controller.start(actor, session_hash, session_id, binding=review.binding)
             await asyncio.wait_for(phase("running"), 10)
             if physical:
-                position = await exercise_physical_scroll(source, target)
+                position = await exercise_physical_scroll(source, target, status)
             else:
                 await exercise_actions(source, target)
             assert await controller.stop(actor, session_hash, session_id, pause=not physical)
