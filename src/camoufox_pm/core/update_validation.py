@@ -85,6 +85,7 @@ async def _validate(record: dict):
     paired = _activate_paired_browser(record)
     from camoufox_pm.config import get_settings
 
+    from .renderer_probe import configure_renderer_probe
     from .update_recovery import _validate_encrypted_credentials
 
     key_path = Path(record["paths"].get("secret_key", ""))
@@ -101,6 +102,7 @@ async def _validate(record: dict):
     finally:
         await database.close()
     # A temporary user-data directory prevents touching any user's profile.
+    configure_renderer_probe()
     executable = launch_path(paired.path)
     with tempfile.TemporaryDirectory(prefix="cpm-update-validation-") as profile:
         async with AsyncCamoufox(

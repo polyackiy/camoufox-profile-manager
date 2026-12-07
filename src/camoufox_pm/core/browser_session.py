@@ -30,6 +30,7 @@ from loguru import logger
 
 from ..config import get_settings
 from .action_sync import ActionRun, ActionSync, CaptureInput
+from .renderer_probe import configure_renderer_probe
 from .socks_relay import SocksRelay
 
 if TYPE_CHECKING:
@@ -156,6 +157,7 @@ def _browser_launch_options(launch_options: dict[str, Any]) -> dict[str, Any]:
     input-method module. Restore the pre-bundle path for the browser child only.
     Explicit preferences and environments remain under the caller's control.
     """
+    configure_renderer_probe()
     options = launch_options.copy()
     # Telemetry belongs to the SDK launcher. Never forward an administrator's
     # per-run override into the raw Playwright options used by action capture.

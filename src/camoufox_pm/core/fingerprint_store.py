@@ -23,6 +23,8 @@ from typing import Any, Literal
 
 from loguru import logger
 
+from .renderer_probe import configure_renderer_probe
+
 # Prefixes whose values describe the machine. These are frozen for the life of
 # the profile: navigator, screen/window geometry, GPU, and the noise seeds that
 # drive canvas/audio/font rendering.
@@ -207,6 +209,7 @@ def resolve(launch_options: dict[str, Any], preset: dict[str, Any] | None = None
             config.setdefault("navigator.hardwareConcurrency", cores)
             constraints["config"] = config
 
+    configure_renderer_probe()
     try:
         resolved = camoufox_launch_options(**constraints)
         # Windows limits each chunk to 2047 characters; fonts and WebGL data
