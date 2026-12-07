@@ -18,8 +18,9 @@ or copied key alone cannot enroll another profile.
 The protocol binds one generation, tab, exact origin and 900 × 700 viewport. It
 rejects ambiguous JSON, unknown fields, oversized/truncated frames, invalid
 geometry, wrong proofs, expired generations and out-of-order messages. Input
-stays in a bounded memory queue; disconnect ends the generation without retry or
-reconnection. The test maps its known follower explicitly, checks click delivery
+stays in a bounded memory queue. The manager owns the session deadline, and the
+host relays one bounded message and acknowledgement at a time until the channel
+closes. Disconnect ends the generation without retry or reconnection. The test maps its known follower explicitly, checks click delivery
 and native wheel capture, and invalidates the channel on navigation.
 
 No text, keys, paste, clipboard, selectors, DOM snapshots, frames or form values

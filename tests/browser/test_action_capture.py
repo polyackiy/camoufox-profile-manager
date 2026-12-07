@@ -25,7 +25,7 @@ ADD_SCROLL_REGION = """() => {
     region.id = 'scroll-region';
     region.style = 'position:fixed;left:380px;top:230px;width:230px;height:130px;' +
       'overflow:auto;scrollbar-width:none';
-    region.innerHTML = Array.from({length: 28}, (_, i) =>
+    region.innerHTML = Array.from({length: 100}, (_, i) =>
       `<em style="display:block;height:50px">Ordinary page region · ${i + 1}</em>`).join('');
     region.addEventListener('scroll', () => {region.dataset.movedAt = String(performance.now());});
     document.body.appendChild(region);
@@ -474,7 +474,8 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
     monkeypatch.setattr(ProfileManager, "_launch_browser", launch_offline)
     manager = profile_manager
     evidence = CaptureArchiveEvidence()
-    if scenario == "recovery":
+    scroll_submissions = 0
+    if scenario in ("controller", "recovery"):
         read_event = CaptureChannel.read_event
 
         async def record_action(self, submit=None):
@@ -482,9 +483,13 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
                 return await read_event(self)
 
             def record_submission(action, proof):
+                nonlocal scroll_submissions
                 if not submit(action, proof):
                     return False
-                evidence.remember_submit(action, proof)
+                if action["kind"] == "scroll":
+                    scroll_submissions += 1
+                if scenario == "recovery":
+                    evidence.remember_submit(action, proof)
                 return True
 
             return await read_event(self, record_submission)
@@ -523,9 +528,9 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
         await target.wait_for_function("document.body.dataset.clicks === '1'", timeout=8_000)
         await source.mouse.move(400, 270)
         if scenario == "controller":
-            for horizontal in (0, 2, -2) * 4:
-                await source.mouse.wheel(horizontal, 37)
-                await asyncio.sleep(0.018)
+            for horizontal in (0, 2, -2) * 30:
+                await source.mouse.wheel(horizontal, 9)
+                await asyncio.sleep(0.060)
         else:
             await source.mouse.wheel(0, 100)
         await source.wait_for_function(SCROLL_REGION_SETTLED, timeout=8_000)
@@ -588,6 +593,7 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
                 position = await exercise_physical_scroll(source, target, status)
             else:
                 await exercise_actions(source, target)
+                assert scroll_submissions > 64
             assert await controller.stop(actor, session_hash, session_id, pause=not physical)
             result = await asyncio.wait_for(phase("stopped"), 12)
             assert result.reason == ("requested" if physical else "paused")

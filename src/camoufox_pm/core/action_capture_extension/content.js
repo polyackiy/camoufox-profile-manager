@@ -51,7 +51,7 @@
     const {deltaX, deltaY, mode, size, rect, before, observed, target, point} = wheel;
     const hit = document.elementFromPoint(point.x, point.y);
     const valid = wheelHitCanBeReviewed(hit) &&
-      wheelTarget(hit, deltaX, deltaY, {allowMissingAxis: true}) === target &&
+      wheelRegion(hit, deltaX, deltaY) === target &&
       wheelSize(target).every((dimension, axis) => dimension === size[axis]) &&
       wheelRect(target).every((dimension, axis) => dimension === rect[axis]);
     if (!valid) {
@@ -78,6 +78,10 @@
     });
   }
 
+  function wheelRegion(hit, x, y) {
+    return wheelTarget(hit, x, y, {allowMissingAxis: true});
+  }
+
   function onWheel(event) {
     const path = event.composedPath();
     const point = capturePoint(event, path);
@@ -91,23 +95,28 @@
         Math.abs(deltaX) > limit || Math.abs(deltaY) > limit ||
         (!deltaX && !deltaY)) return;
     const hit = document.elementFromPoint(point.x, point.y);
-    const target = wheelHitCanBeReviewed(hit) && !hasSensitiveAncestor(hit)
-      ? wheelTarget(hit, deltaX, deltaY, {allowMissingAxis: true}) : null;
+    const eligibleHit = wheelHitCanBeReviewed(hit) && !hasSensitiveAncestor(hit);
+    const target = eligibleHit ? wheelRegion(hit, deltaX, deltaY) : null;
     // Gecko can keep a wheel transaction's old child after the list moves or
     // the wheel reverses. Independently resolve both hits to the same scroller.
     const eventHit = path.find(node => node instanceof HTMLElement);
-    const eventTarget = eventHit === hit
-      ? target : wheelTarget(eventHit, deltaX, deltaY, {allowMissingAxis: true});
+    const eventTarget = eventHit === hit ? target : wheelRegion(eventHit, deltaX, deltaY);
+    const now = performance.now();
+    const samePoint = wheel && !wheel.event.defaultPrevented && wheel.until > now &&
+      wheel.point.x === point.x && wheel.point.y === point.y &&
+      wheel.point.width === point.width && wheel.point.height === point.height;
+    // A perpendicular tick with nowhere to scroll must not cancel an already
+    // measured gesture. It does not extend that gesture's authority or time.
+    if (!target && !eventTarget && eligibleHit && samePoint && wheel.mode === mode &&
+        !(deltaX && wheelTarget(hit, deltaX, 0)) && !(deltaY && wheelTarget(hit, 0, deltaY)) &&
+        path.includes(wheel.target) && wheelRegion(hit, wheel.deltaX, wheel.deltaY) === wheel.target &&
+        wheelRegion(eventHit, wheel.deltaX, wheel.deltaY) === wheel.target) return;
     if (!target || eventTarget !== target || !path.includes(target)) {
       flushWheel();
       wheel = null;
       return;
     }
-    const now = performance.now();
-    const continuing = wheel && !wheel.event.defaultPrevented && wheel.until > now &&
-      wheel.target === target && wheel.mode === mode &&
-      wheel.point.x === point.x && wheel.point.y === point.y && wheel.point.width === point.width &&
-      wheel.point.height === point.height &&
+    const continuing = samePoint && wheel.target === target && wheel.mode === mode &&
       (Math.sign(wheel.deltaX) === Math.sign(deltaX) || wheelTarget(hit, 1, 0) === null) &&
       (Math.sign(wheel.deltaY) === Math.sign(deltaY) || wheelTarget(hit, 0, 1) === null);
     if (continuing) {
