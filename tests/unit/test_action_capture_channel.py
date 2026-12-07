@@ -114,6 +114,18 @@ def scoped_message(channel, kind, **fields):
     }
 
 
+async def confirm_arm(channel, binding, process):
+    arming = asyncio.create_task(channel.arm(binding))
+    try:
+        assert await response(process) == {"arm": True}
+        await send(process, {"kind": "armed", "tab": binding.tab, "generation": channel.generation})
+        await arming
+        assert await response(process) == {"accepted": True}
+    finally:
+        arming.cancel()
+        await asyncio.gather(arming, return_exceptions=True)
+
+
 @pytest.mark.asyncio
 async def test_native_host_can_only_send_events_after_exact_arm(tmp_path):
     channel = action_capture_channel.CaptureChannel(tmp_path / "profile", EXECUTABLE)
@@ -121,18 +133,28 @@ async def test_native_host_can_only_send_events_after_exact_arm(tmp_path):
         await send(process, scoped_message(channel, "ready"))
         binding = await channel.await_ready(psutil.Process(process.pid))
         assert binding == action_capture_channel.CaptureBinding(7, ORIGIN, 900, 700)
-        await channel.arm(binding)
-        assert await response(process) == {"arm": True}
+        await confirm_arm(channel, binding, process)
         wheel = scoped_message(
-            channel, "scroll", sequence=1, x=3, y=4, delta_x=0, delta_y=25, delta_mode=0
+            channel,
+            "scroll",
+            sequence=1,
+            x=3,
+            y=4,
+            delta_x=0,
+            delta_y=25,
+            delta_mode=0,
+            scroll_size=[300, 150, 300, 900],
+            scroll_rect=[0, 0, 300, 150],
+            scroll_before=[0, 0],
+            scroll_after=[0, 25],
         )
         await send(process, wheel)
 
-        def discard_wheel(value, proof):
+        def submit_wheel(value, proof):
             assert channel.accept(value, proof) == wheel
-            return False
+            return True
 
-        assert await channel.read_event(discard_wheel) == wheel
+        assert await channel.read_event(submit_wheel) == wheel
         assert await response(process) == {"accepted": True}
         click = scoped_message(channel, "click", sequence=2, x=3, y=4)
         await send(process, click)
@@ -231,8 +253,8 @@ async def test_expiry_revokes_armed_capture_and_unblocks_waiting_reader(tmp_path
     channel.on_stop(stop_capture_owner)
     async with native_host(channel, tmp_path / "profile") as process:
         await send(process, scoped_message(channel, "ready"))
-        await channel.arm(await channel.await_ready(psutil.Process(process.pid)))
-        assert await response(process) == {"arm": True}
+        binding = await channel.await_ready(psutil.Process(process.pid))
+        await confirm_arm(channel, binding, process)
         with pytest.raises(CaptureRejected):
             await asyncio.wait_for(channel.read_event(), 4)
         with pytest.raises(CaptureRejected):
@@ -245,8 +267,8 @@ async def test_stopping_capture_exits_idle_native_host_without_browser_input(tmp
     channel = action_capture_channel.CaptureChannel(tmp_path / "profile", EXECUTABLE)
     async with native_host(channel, tmp_path / "profile") as process:
         await send(process, scoped_message(channel, "ready"))
-        await channel.arm(await channel.await_ready(psutil.Process(process.pid)))
-        assert await response(process) == {"arm": True}
+        binding = await channel.await_ready(psutil.Process(process.pid))
+        await confirm_arm(channel, binding, process)
         assert not process.stdin.is_closing()
         await channel.close()
         assert await asyncio.wait_for(process.wait(), 5) == 1
@@ -343,3 +365,72 @@ async def test_dispatch_clock_fence_revokes_before_due_timer_has_run(tmp_path):
         assert stopped.is_set()
     finally:
         await channel.close()
+
+
+@pytest.mark.asyncio
+async def test_native_scroll_cannot_be_acknowledged_if_the_queue_rejected_it(tmp_path):
+    channel = action_capture_channel.CaptureChannel(tmp_path / "profile", EXECUTABLE)
+    async with native_host(channel, tmp_path / "profile") as process:
+        await send(process, scoped_message(channel, "ready"))
+        binding = await channel.await_ready(psutil.Process(process.pid))
+        await confirm_arm(channel, binding, process)
+        wheel = scoped_message(
+            channel,
+            "scroll",
+            sequence=1,
+            x=3,
+            y=4,
+            delta_x=0,
+            delta_y=25,
+            delta_mode=0,
+            scroll_size=[300, 150, 300, 900],
+            scroll_rect=[0, 0, 300, 150],
+            scroll_before=[0, 0],
+            scroll_after=[0, 25],
+        )
+        await send(process, wheel)
+
+        def reject(value, proof):
+            assert channel.accept(value, proof) == wheel
+            return False
+
+        with pytest.raises(CaptureRejected):
+            await channel.read_event(reject)
+
+
+@pytest.mark.asyncio
+async def test_arm_waits_for_the_reviewed_tabs_signed_acknowledgement(tmp_path):
+    channel = action_capture_channel.CaptureChannel(tmp_path / "profile", EXECUTABLE)
+    async with native_host(channel, tmp_path / "profile") as process:
+        await send(process, scoped_message(channel, "ready"))
+        binding = await channel.await_ready(psutil.Process(process.pid))
+        arming = asyncio.create_task(channel.arm(binding))
+        try:
+            assert await response(process) == {"arm": True}
+            assert not arming.done(), "A sent request is not confirmation from the reviewed tab"
+            await send(process, {"kind": "armed", "tab": 7, "generation": channel.generation})
+            await arming
+            assert await response(process) == {"accepted": True}
+        finally:
+            arming.cancel()
+            await asyncio.gather(arming, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_arm_ack_for_another_tab_revokes_the_channel(tmp_path):
+    channel = action_capture_channel.CaptureChannel(tmp_path / "profile", EXECUTABLE)
+    async with native_host(channel, tmp_path / "profile") as process:
+        await send(process, scoped_message(channel, "ready"))
+        binding = await channel.await_ready(psutil.Process(process.pid))
+        arming = asyncio.create_task(channel.arm(binding))
+        try:
+            assert await response(process) == {"arm": True}
+            await send(
+                process, {"kind": "armed", "tab": binding.tab + 1, "generation": channel.generation}
+            )
+            with pytest.raises(CaptureRejected):
+                await arming
+            assert not channel.is_open()
+        finally:
+            arming.cancel()
+            await asyncio.gather(arming, return_exceptions=True)

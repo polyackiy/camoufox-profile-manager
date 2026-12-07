@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import time
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol
@@ -37,10 +38,24 @@ class Click:
     y: int
 
 
-SendClick = Callable[[], Awaitable[None]]
-PrepareClick = Callable[[Click], Awaitable[SendClick]]
+@dataclass(frozen=True, slots=True)
+class Scroll:
+    sequence: int
+    x: int
+    y: int
+    delta_mode: Literal[0, 1]
+    before: tuple[float, float]
+    after: tuple[float, float]
+    size: tuple[int, int, int, int]
+    rect: tuple[int, int, int, int]
+    expires_ms: float
+
+
+Action = Click | Scroll
+SendAction = Callable[[], Awaitable[None]]
+PrepareAction = Callable[[Action], Awaitable[SendAction]]
 Authorize = Callable[[tuple["BrowserSession", ...]], Awaitable[bool]]
-Target = tuple["BrowserSession", PrepareClick]
+Target = tuple["BrowserSession", PrepareAction]
 
 
 class CaptureInput(Protocol):
@@ -130,7 +145,7 @@ class ActionRun:
         self._authorize = authorize
         self._timeout = dispatch_timeout
         self._release = release
-        self._queues = [asyncio.Queue[tuple[Click, float] | None](capacity) for _ in targets]
+        self._queues = [asyncio.Queue[tuple[Action, float] | None](capacity) for _ in targets]
         self._workers: set[asyncio.Task[None]] = set()
         self._operations: set[asyncio.Task[None]] = set()
         self._sending = 0
@@ -194,20 +209,32 @@ class ActionRun:
         except CaptureRejected:
             self.stop_accepting("capture_rejected")
             return False
-        # Preserve sequencing for wheel capture. Playback needs its own
-        # unit-aware adapter and is limited to clicks in this lifecycle block.
-        if accepted["kind"] != "click":
-            return False
         if any(queue.full() for queue in self._queues):
             self.stop_accepting("overflow")
             return False
-        item = Click(accepted["sequence"], accepted["x"], accepted["y"])
+        coordinates = (accepted["sequence"], accepted["x"], accepted["y"])
+        if accepted["kind"] == "scroll":
+            before_x, before_y = accepted["scroll_before"]
+            after_x, after_y = accepted["scroll_after"]
+            width, height, scroll_width, scroll_height = accepted["scroll_size"]
+            left, top, rect_width, rect_height = accepted["scroll_rect"]
+            item: Action = Scroll(
+                *coordinates,
+                accepted["delta_mode"],
+                (before_x, before_y),
+                (after_x, after_y),
+                (width, height, scroll_width, scroll_height),
+                (left, top, rect_width, rect_height),
+                (time.time() + self._timeout) * 1000,
+            )
+        else:
+            item = Click(*coordinates)
         deadline = asyncio.get_running_loop().time() + self._timeout
         for queue in self._queues:
             queue.put_nowait((item, deadline))
         return True
 
-    async def _apply(self, target: Target, item: Click, deadline: float) -> None:
+    async def _apply(self, target: Target, item: Action, deadline: float) -> None:
         if self._state != "running":
             return
         _, prepare = target
@@ -233,7 +260,9 @@ class ActionRun:
         finally:
             self._sending -= 1
 
-    async def _work(self, target: Target, queue: asyncio.Queue[tuple[Click, float] | None]) -> None:
+    async def _work(
+        self, target: Target, queue: asyncio.Queue[tuple[Action, float] | None]
+    ) -> None:
         while (waiting := await queue.get()) is not None:
             item, deadline = waiting
             remaining = deadline - asyncio.get_running_loop().time()

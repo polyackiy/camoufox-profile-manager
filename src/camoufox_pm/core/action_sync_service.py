@@ -228,7 +228,7 @@ class PreparedActionLeader:
                 self._channel,
                 self.leader,
                 tuple(
-                    (session, tab.prepare_click)
+                    (session, tab.prepare_action)
                     for (session, _), tab in zip(followers, reviewed, strict=True)
                 ),
                 authorize,

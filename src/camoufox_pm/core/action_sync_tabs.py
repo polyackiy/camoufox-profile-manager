@@ -1,4 +1,4 @@
-"""Reviewed click playback for controlled pages, with no page-callable bridge.
+"""Reviewed click and scroll playback for controlled pages, with no page-callable bridge.
 
 The Playwright handle pins the document across preflight and dispatch. The page
 still controls its own DOM, and the evaluation world can vary by engine.
@@ -10,21 +10,24 @@ from __future__ import annotations
 
 from collections.abc import Awaitable
 from contextlib import ExitStack, suppress
+from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from playwright.async_api import Error
 
+from .action_sync import Click
+
 if TYPE_CHECKING:
     from playwright.async_api import BrowserContext, Dialog, JSHandle, Page
 
-    from .action_sync import Click, SendClick
+    from .action_sync import Action, Scroll, SendAction
     from .browser_session import BrowserSession
 
 
 # The URL and geometry come from the manager's review. Capture can only supply
 # integer coordinates. A single synchronous evaluation guards the hit and clicks
 # it within the execution context of the reviewed document's root handle.
-_CLICK = """(root, {url, origin, width, height, point, dispatch}) => {
+_REVIEWED_DOCUMENT = """
     if (window !== window.top || document.documentElement !== root || !root.isConnected ||
         (location.protocol !== 'http:' && location.protocol !== 'https:') ||
         location.href !== url || location.origin !== origin || window.origin !== origin ||
@@ -32,18 +35,12 @@ _CLICK = """(root, {url, origin, width, height, point, dispatch}) => {
         document.querySelector('dialog:modal, [aria-modal="true"]')) {
         return false;
     }
-    if (point === null) return true;
-    const [x, y] = point;
-    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= width || y >= height) {
-        return false;
-    }
-    const hit = document.elementFromPoint(x, y);
-    if (!(hit instanceof HTMLElement) || hit.getRootNode() !== document) return false;
+"""
 
-    // Hit testing can return the host of a closed shadow tree. These built-in
-    // elements can hide such a tree, so their direct coordinate hits are out of scope.
+_REVIEWED_HIT = """
     const shadowHost = /^(article|aside|blockquote|body|div|footer|h[1-6]|header|main|nav|p|section|span)$/;
-    if (shadowHost.test(hit.localName)) return false;
+    if (!(hit instanceof HTMLElement) || hit.getRootNode() !== document ||
+        shadowHost.test(hit.localName)) return false;
     const unsupported = 'input,textarea,select,option,label,iframe,frame,object,embed,' +
         'dialog,:disabled,[inert],a[download],area[download],[role~="textbox"],[role~="searchbox"],' +
         '[role~="combobox"],[role~="spinbutton"],[role~="listbox"],[role~="slider"]';
@@ -54,9 +51,60 @@ _CLICK = """(root, {url, origin, width, height, point, dispatch}) => {
             return false;
         }
     }
+"""
+
+_CLICK = (
+    "(root, {url, origin, width, height, point, dispatch}) => {"
+    + _REVIEWED_DOCUMENT
+    + """
+    if (point === null) return true;
+    const [x, y] = point;
+    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= width || y >= height) {
+        return false;
+    }
+    const hit = document.elementFromPoint(x, y);
+"""
+    + _REVIEWED_HIT
+    + """
     if (dispatch) HTMLElement.prototype.click.call(hit);
     return true;
 }"""
+)
+
+_WHEEL_UTILITIES = (
+    Path(__file__)
+    .with_name("action_capture_extension")
+    .joinpath("wheel.js")
+    .read_text(encoding="utf-8")
+)
+_SCROLL = (
+    "(root, {url, origin, width, height, point, before, after, size, rect, expires, target}) => {"
+    + _REVIEWED_DOCUMENT
+    + _WHEEL_UTILITIES
+    + """
+    const [x, y] = point;
+    const hit = document.elementFromPoint(x, y);
+"""
+    + _REVIEWED_HIT
+    + """
+    const scroller = wheelTarget(hit, after[0] - before[0], after[1] - before[1]);
+    if (scroller === null || !wheelHitCanBeReviewed(hit) ||
+        !wheelSize(scroller).every((value, index) => value === size[index]) ||
+        !wheelRect(scroller).every((value, index) => value === rect[index])) return false;
+    const {left, top, width: hitWidth, height: hitHeight} = hit.getBoundingClientRect();
+    const hitRect = [left, top, hitWidth, hitHeight];
+    const matches = (position) => wheelPosition(scroller)
+        .every((value, index) => Math.abs(value - position[index]) <= 0.5);
+    if (!matches(before)) return false;
+    if (target === null) return {scroller, hit, hitRect};
+    if (target.scroller !== scroller || target.hit !== hit ||
+        !hitRect.every((value, index) => value === target.hitRect[index]) ||
+        performance.timeOrigin + performance.now() >= expires) return false;
+    Element.prototype.scrollTo.call(scroller, {left: after[0], top: after[1], behavior: 'instant'});
+    return matches(after);
+}"""
+)
+
 
 _PAGE_EVENTS: tuple[
     Literal["close", "crash", "frameattached", "framedetached", "framenavigated"], ...
@@ -67,7 +115,7 @@ class ReviewedTabRejected(RuntimeError):
     """Fixed diagnostic without URLs, event content or browser exception text."""
 
     def __init__(self) -> None:
-        super().__init__("Reviewed tab is no longer eligible for click playback")
+        super().__init__("Reviewed tab is no longer eligible for action playback")
 
 
 class ReviewedTab:
@@ -85,6 +133,7 @@ class ReviewedTab:
         self._width = width
         self._height = height
         self._handle: JSHandle | None = None
+        self._scroll_target: JSHandle | None = None
         self._valid = True
         self._listeners = ExitStack()
 
@@ -190,15 +239,23 @@ class ReviewedTab:
             self._invalidate()
             raise ReviewedTabRejected()
 
-    async def prepare_click(self, click: Click) -> SendClick:
-        """Check a bounded hit, then hand the broker a single-use browser command."""
+    def _check_point(self, action: Action) -> None:
         if (
-            type(click.x) is not int
-            or type(click.y) is not int
-            or not 0 <= click.x < self._width
-            or not 0 <= click.y < self._height
+            type(action.x) is not int
+            or type(action.y) is not int
+            or not 0 <= action.x < self._width
+            or not 0 <= action.y < self._height
         ):
             raise ReviewedTabRejected()
+
+    async def prepare_action(self, action: Action) -> SendAction:
+        if isinstance(action, Click):
+            return await self.prepare_click(action)
+        return await self._prepare_scroll(action)
+
+    async def prepare_click(self, click: Click) -> SendAction:
+        """Check a bounded hit, then hand the broker a single-use browser command."""
+        self._check_point(click)
         point = [click.x, click.y]
         await self._evaluate(point)
         spent = False
@@ -212,6 +269,56 @@ class ReviewedTab:
 
         return send
 
+    async def _prepare_scroll(self, scroll: Scroll) -> SendAction:
+        """Pin the exact scroller and require the approved starting position at delivery."""
+        self._check_point(scroll)
+        previous, self._scroll_target = self._scroll_target, None
+        if previous is not None:
+            with suppress(Error):
+                await previous.dispose()
+        handle = self._handle
+        if handle is None or not self.is_current():
+            raise ReviewedTabRejected()
+        args = {
+            "url": self._url,
+            "origin": self._origin,
+            "width": self._width,
+            "height": self._height,
+            "point": [scroll.x, scroll.y],
+            "before": list(scroll.before),
+            "after": list(scroll.after),
+            "size": list(scroll.size),
+            "rect": list(scroll.rect),
+            "expires": scroll.expires_ms,
+        }
+        try:
+            target = await handle.evaluate_handle(_SCROLL, {**args, "target": None})
+            self._scroll_target = target
+            accepted = await target.evaluate("(snapshot) => snapshot !== false")
+        except Error:
+            self._invalidate()
+            raise ReviewedTabRejected() from None
+        if accepted is not True or not self.is_current():
+            self._invalidate()
+            raise ReviewedTabRejected()
+        spent = False
+
+        async def send() -> None:
+            nonlocal spent
+            if spent or self._scroll_target is not target or not self.is_current():
+                raise ReviewedTabRejected()
+            spent = True
+            try:
+                accepted = await handle.evaluate(_SCROLL, {**args, "target": target})
+            except Error:
+                self._invalidate()
+                raise ReviewedTabRejected() from None
+            if accepted is not True:
+                self._invalidate()
+                raise ReviewedTabRejected()
+
+        return send
+
     async def close(self) -> None:
         """Release only this review's listeners and browser handle."""
         self._invalidate()
@@ -219,7 +326,9 @@ class ReviewedTab:
         # scoped recovery can already have closed the SDK connection here.
         with suppress(Error):
             self._listeners.close()
-        handle, self._handle = self._handle, None
-        if handle is not None:
-            with suppress(Error):
-                await handle.dispose()
+        handles = (self._scroll_target, self._handle)
+        self._scroll_target = self._handle = None
+        for handle in handles:
+            if handle is not None:
+                with suppress(Error):
+                    await handle.dispose()

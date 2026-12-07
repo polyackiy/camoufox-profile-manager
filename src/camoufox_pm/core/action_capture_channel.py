@@ -30,6 +30,7 @@ from .action_capture import (
     decode_message,
     encode_message,
     message_proof,
+    validate_arm_ack,
 )
 from .update_permissions import _WindowsSecurity, verify_private_path
 
@@ -496,6 +497,11 @@ class CaptureChannel:
             ):
                 raise CaptureRejected()
             self._live_browser()
+            deadline = min(self._review_deadline, self._loop.time() + _RESPONSE_SECONDS)
+            await self._send({"arm": True}, deadline)
+            armed, _ = await self._receive(deadline)
+            validate_arm_ack(armed, self.generation, binding.tab)
+            self._live_browser()
             self._gate = CaptureGate(
                 self._key,
                 self.generation,
@@ -509,7 +515,7 @@ class CaptureChannel:
             self._event_deadline = self._loop.time() + self._session_timeout
             self._expiry.cancel()
             self._expiry = self._loop.call_at(self._event_deadline, self.stop)
-            await self._send({"arm": True}, self._event_deadline)
+            await self._send({"accepted": True}, deadline)
 
     def accept(self, value: dict, proof: str) -> dict:
         """Advance the gate only while submitting this particular received event."""
@@ -544,11 +550,7 @@ class CaptureChannel:
                     self.accept(value, proof)
                 submitted = submit is None or submit(value, proof)
                 accepted = self._accepted
-                if (
-                    self._stopped
-                    or accepted is None
-                    or (not submitted and accepted["kind"] != "scroll")
-                ):
+                if self._stopped or accepted is None or not submitted:
                     raise CaptureRejected()
                 await self._send({"accepted": True}, self._event_deadline)
                 return accepted

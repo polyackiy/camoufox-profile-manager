@@ -11,6 +11,7 @@ on:
       - 'tests/unit/test_action_capture*.py'
       - 'tests/unit/action_capture_extension_test.cjs'
       - 'tests/browser/test_action_capture.py'
+      - 'tests/browser/test_reviewed_action_sync_tab.py'
       - '.github/workflows/action-capture.yml'
   workflow_dispatch:
 
@@ -63,22 +64,22 @@ jobs:
         # Intel cold setup alone took 126s + 33s opening the two tabs. Its
         # complete successful case took 174s; leave bounded bootstrap margin.
         # Native authentication/arming and the 120s capture lifetime are separate.
-        run: uv run --no-sync pytest tests/browser/test_action_capture.py -q -m browser --no-network -o faulthandler_timeout=${{ matrix.os == 'macos-15-intel' && 300 || 180 }} -o faulthandler_exit_on_timeout=true
+        run: uv run --no-sync pytest tests/browser/test_action_capture.py tests/browser/test_reviewed_action_sync_tab.py -q -m browser --no-network -o faulthandler_timeout=${{ matrix.os == 'macos-15-intel' && 300 || 180 }} -o faulthandler_exit_on_timeout=true
       - name: Source native capture (Linux)
         if: runner.os == 'Linux'
-        run: xvfb-run -a uv run --no-sync pytest tests/browser/test_action_capture.py -q -m browser --no-network -o faulthandler_timeout=180 -o faulthandler_exit_on_timeout=true
+        run: xvfb-run -a uv run --no-sync pytest tests/browser/test_action_capture.py tests/browser/test_reviewed_action_sync_tab.py -q -m browser --no-network -o faulthandler_timeout=180 -o faulthandler_exit_on_timeout=true
       - name: Frozen native host capture (macOS)
         if: runner.os == 'macOS'
         env:
           CPM_CAPTURE_FROZEN_HOST: ${{ github.workspace }}/dist/cpm-capture-host/cpm-capture-host
-        run: uv run --no-sync pytest tests/browser/test_action_capture.py -q -m browser --no-network -o faulthandler_timeout=${{ matrix.os == 'macos-15-intel' && 300 || 180 }} -o faulthandler_exit_on_timeout=true
+        run: uv run --no-sync pytest tests/browser/test_action_capture.py tests/browser/test_reviewed_action_sync_tab.py -q -m browser --no-network -o faulthandler_timeout=${{ matrix.os == 'macos-15-intel' && 300 || 180 }} -o faulthandler_exit_on_timeout=true
       - name: Frozen native host capture (Linux)
         if: runner.os == 'Linux'
         env:
           CPM_CAPTURE_FROZEN_HOST: ${{ github.workspace }}/dist/cpm-capture-host/cpm-capture-host
-        run: xvfb-run -a uv run --no-sync pytest tests/browser/test_action_capture.py -q -m browser --no-network -o faulthandler_timeout=180 -o faulthandler_exit_on_timeout=true
+        run: xvfb-run -a uv run --no-sync pytest tests/browser/test_action_capture.py tests/browser/test_reviewed_action_sync_tab.py -q -m browser --no-network -o faulthandler_timeout=180 -o faulthandler_exit_on_timeout=true
       - name: Frozen native host capture (Windows)
         if: runner.os == 'Windows'
         env:
           CPM_CAPTURE_FROZEN_HOST: ${{ github.workspace }}/dist/cpm-capture-host/cpm-capture-host.exe
-        run: uv run --no-sync pytest tests/browser/test_action_capture.py -q -m browser --no-network -o faulthandler_timeout=180 -o faulthandler_exit_on_timeout=true
+        run: uv run --no-sync pytest tests/browser/test_action_capture.py tests/browser/test_reviewed_action_sync_tab.py -q -m browser --no-network -o faulthandler_timeout=180 -o faulthandler_exit_on_timeout=true

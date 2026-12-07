@@ -4,45 +4,160 @@
   // The nonce resides only in this content script's isolated document realm.
   const documentId = Array.from(crypto.getRandomValues(new Uint8Array(16)),
     (value) => value.toString(16).padStart(2, '0')).join('');
+  const WHEEL_WINDOW_MS = 450;
+  const WHEEL_BATCH_MS = 40;
   let generation = null;
   let stopped = false;
-  const sensitive = (event) => event.composedPath().some((node) => {
-    if (!(node instanceof Element)) return false;
+  let wheel = null, wheelTimer = null;
+
+  const sensitive = (node) => node instanceof Element && (
     // Extension-only API also sees closed roots; do not inspect their values.
-    return node.openOrClosedShadowRoot !== null ||
-      node.matches('input,textarea,select,option,iframe,frame,object,embed') ||
-      node.isContentEditable || (node instanceof HTMLLabelElement && node.control);
-  });
-  const send = (event, kind) => {
+    node.openOrClosedShadowRoot !== null ||
+    node.matches('input,textarea,select,option,iframe,frame,object,embed,[inert],dialog') ||
+    node.isContentEditable || (node instanceof HTMLLabelElement && node.control)
+  );
+
+  function capturePoint(event, path) {
     if (!generation || stopped || !event.isTrusted || event.ctrlKey || event.altKey ||
-        event.metaKey || event.shiftKey || sensitive(event)) return;
-    if (kind === 'click' && (event.button !== 0 || event.detail !== 1)) return;
-    // Preserve native units: Firefox wheel input can be lines, not pixels.
-    const mode = kind === 'scroll' ? event.deltaMode : null;
-    const limit = mode === 0 ? 2000 : 60;
-    if (kind === 'scroll' && (![0, 1].includes(mode) ||
-        Math.abs(event.deltaX) > limit || Math.abs(event.deltaY) > limit)) return;
+        event.metaKey || event.shiftKey || path.some(sensitive)) return null;
     const x = Math.floor(event.clientX), y = Math.floor(event.clientY);
-    if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return;
-    const value = {kind, generation, document: documentId, width: innerWidth, height: innerHeight, x, y};
-    if (kind === 'scroll') Object.assign(value, {
-      delta_x: Math.trunc(event.deltaX), delta_y: Math.trunc(event.deltaY), delta_mode: mode,
+    if (!Number.isInteger(x) || !Number.isInteger(y) ||
+        x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return null;
+    return {generation, document: documentId, width: innerWidth, height: innerHeight, x, y};
+  }
+
+  const send = (value) => browser.runtime.sendMessage(value).catch(stop);
+
+  function cancelTimer() {
+    if (wheelTimer !== null) clearTimeout(wheelTimer);
+    wheelTimer = null;
+  }
+
+  function flushWheel() {
+    cancelTimer();
+    if (!wheel?.observed) return;
+    if (performance.now() >= wheel.until || wheel.point.width !== innerWidth ||
+        wheel.point.height !== innerHeight || !wheel.target.isConnected || wheel.event.defaultPrevented) {
+      wheel = null;
+      return;
+    }
+    const {deltaX, deltaY, mode, size, rect, before, observed, target, point} = wheel;
+    const hit = document.elementFromPoint(point.x, point.y);
+    const valid = wheelHitCanBeReviewed(hit) && wheelTarget(hit, deltaX, deltaY) === target &&
+      wheelSize(target).every((dimension, axis) => dimension === size[axis]) &&
+      wheelRect(target).every((dimension, axis) => dimension === rect[axis]);
+    if (!valid) {
+      wheel = null;
+      return;
+    }
+    for (let node = hit; node; node = node.parentElement) {
+      if (sensitive(node)) {
+        wheel = null;
+        return;
+      }
+    }
+    wheel.observed = null;
+    if (before.every((offset, axis) => offset === observed[axis])) return;
+    wheel.before = observed;
+    send({
+      ...point, kind: 'scroll', delta_x: deltaX, delta_y: deltaY, delta_mode: mode,
+      scroll_size: size, scroll_rect: rect, scroll_before: before, scroll_after: observed,
     });
-    browser.runtime.sendMessage(value).catch(stop);
-  };
-  const click = (event) => send(event, 'click');
-  const wheel = (event) => send(event, 'scroll');
+  }
+
+  function onWheel(event) {
+    const path = event.composedPath();
+    const point = capturePoint(event, path);
+    if (!point) return;
+    // Access the unit before reading the deltas. Firefox may otherwise give
+    // older consumers different units for compatibility.
+    const mode = event.deltaMode;
+    const deltaX = event.deltaX, deltaY = event.deltaY;
+    const limit = mode === 0 ? 2000 : 60;
+    if (![0, 1].includes(mode) || ![deltaX, deltaY].every(Number.isFinite) ||
+        Math.abs(deltaX) > limit || Math.abs(deltaY) > limit ||
+        (!deltaX && !deltaY)) return;
+    const hit = document.elementFromPoint(point.x, point.y);
+    const target = wheelHitCanBeReviewed(hit) && path.includes(hit)
+      ? wheelTarget(hit, deltaX, deltaY) : null;
+    if (!target) {
+      flushWheel();
+      wheel = null;
+      return;
+    }
+    const now = performance.now();
+    if (wheel && !wheel.event.defaultPrevented && wheel.until > now && wheel.target === target && wheel.mode === mode &&
+        wheel.point.x === point.x && wheel.point.y === point.y && wheel.point.width === point.width &&
+        wheel.point.height === point.height && Math.sign(wheel.deltaX) === Math.sign(deltaX) &&
+        Math.sign(wheel.deltaY) === Math.sign(deltaY)) {
+      wheel.event = event;
+      wheel.until = now + WHEEL_WINDOW_MS;
+      return;
+    }
+    flushWheel();
+    wheel = {
+      point, event, deltaX, deltaY, mode, target, size: wheelSize(target), rect: wheelRect(target),
+      before: wheelPosition(target), observed: null, until: now + WHEEL_WINDOW_MS,
+    };
+  }
+
+  function onScroll(event) {
+    if (!wheel || wheel.event.defaultPrevented || !event.isTrusted ||
+        event.target !== (wheel.target === document.scrollingElement ? document : wheel.target) ||
+        performance.now() >= wheel.until) return;
+    const position = wheelPosition(wheel.target);
+    if (position.some((offset, axis) => {
+      const delta = offset - wheel.before[axis];
+      const input = axis === 0 ? wheel.deltaX : wheel.deltaY;
+      return delta && Math.sign(delta) !== Math.sign(input);
+    })) return;
+    wheel.observed = position;
+    if (wheelTimer === null) wheelTimer = setTimeout(flushWheel, WHEEL_BATCH_MS);
+  }
+
+  function finishWheel(event) {
+    if (!event.isTrusted) return;
+    flushWheel();
+    wheel = null;
+  }
+
+  function onScrollEnd(event) {
+    if (wheel && event.target === (wheel.target === document.scrollingElement ? document : wheel.target)) {
+      finishWheel(event);
+    }
+  }
+
+  function click(event) {
+    const point = capturePoint(event, event.composedPath());
+    if (!point || event.button !== 0 || event.detail !== 1) return;
+    flushWheel();
+    wheel = null;
+    send({...point, kind: 'click'});
+  }
+
   function stop() {
     stopped = true;
     generation = null;
+    cancelTimer();
+    wheel = null;
     document.removeEventListener('click', click, true);
-    document.removeEventListener('wheel', wheel, true);
+    document.removeEventListener('wheel', onWheel, true);
+    document.removeEventListener('scroll', onScroll, true);
+    document.removeEventListener('scrollend', onScrollEnd, true);
+    document.removeEventListener('pointerdown', finishWheel, true);
+    document.removeEventListener('keydown', finishWheel, true);
   }
   browser.runtime.onMessage.addListener((message) => {
     if (message.kind === 'arm' && message.document === documentId && !stopped && generation === null) {
       generation = message.generation;
       document.addEventListener('click', click, true);
-      document.addEventListener('wheel', wheel, {capture: true, passive: true});
+      // Let the main thread observe the starting position before default
+      // scrolling. This observer never prevents the browser's default action.
+      document.addEventListener('wheel', onWheel, {capture: true, passive: false});
+      document.addEventListener('scroll', onScroll, true);
+      document.addEventListener('scrollend', onScrollEnd, true);
+      document.addEventListener('pointerdown', finishWheel, true);
+      document.addEventListener('keydown', finishWheel, true);
       return Promise.resolve({armed: true});
     } else stop();
   });

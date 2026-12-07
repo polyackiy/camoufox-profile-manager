@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from camoufox_pm.core.browser_session import BrowserSession, BrowserSessionManager
-from tests.unit.test_action_capture import event, gate, signed
+from tests.unit.test_action_capture import event, gate, scroll_event, signed
 
 
 def prepare(*dispatchers, authorize=None, timeout=1.0, capacity=2, use_preflight=False):
@@ -66,6 +66,78 @@ async def test_explicit_start_and_order_per_follower():
         assert await run.stop(timeout=1)
     assert not await run.start()
     assert not submit(run, 3)
+
+
+@pytest.mark.asyncio
+async def test_measured_wheel_and_trackpad_input_share_click_order():
+    seen = []
+    done = asyncio.Event()
+
+    async def dispatch(payload):
+        seen.append(payload)
+        if len(seen) == 3:
+            done.set()
+
+    _, run, _, _, _ = prepare(dispatch, capacity=4)
+    command = {
+        **event(),
+        "kind": "scroll",
+        "delta_x": 0,
+        "scroll_size": [300, 150, 300, 900],
+        "scroll_rect": [10, 20, 300, 150],
+    }
+    wheel = {
+        **command,
+        "sequence": 1,
+        "delta_mode": 1,
+        "delta_y": 3,
+        "scroll_before": [0, 0],
+        "scroll_after": [0, 57],
+    }
+    trackpad = {
+        **command,
+        "sequence": 3,
+        "delta_mode": 0,
+        "delta_y": 7.5,
+        "scroll_before": [0, 57],
+        "scroll_after": [0, 64.5],
+    }
+    try:
+        assert await run.start()
+        assert run.submit(wheel, signed(wheel))
+        assert submit(run, 2)
+        assert run.submit(trackpad, signed(trackpad))
+        await asyncio.wait_for(done.wait(), 1)
+        assert [action.sequence for action in seen] == [1, 2, 3]
+        assert seen[0].delta_mode == 1 and seen[0].after == (0, 57)
+        assert seen[2].delta_mode == 0 and seen[2].after == (0, 64.5)
+    finally:
+        assert await run.stop(timeout=1)
+
+
+@pytest.mark.asyncio
+async def test_wheel_preflight_that_outlives_the_deadline_cannot_dispatch():
+    entered, release = asyncio.Event(), asyncio.Event()
+    send = AsyncMock()
+
+    async def preflight(_action):
+        entered.set()
+        await release.wait()
+        return send
+
+    manager, run, _, leader, _ = prepare(preflight, timeout=0.1, use_preflight=True)
+    try:
+        assert await run.start()
+        value = scroll_event()
+        assert run.submit(value, signed(value))
+        await asyncio.wait_for(entered.wait(), 1)
+        await asyncio.wait_for(run.draining.wait(), 1)
+        assert run.reason == "deadline"
+        assert manager.action_sync.for_browser(leader) is run
+    finally:
+        release.set()
+        assert await run.stop(timeout=1)
+    send.assert_not_awaited()
 
 
 @pytest.mark.asyncio
