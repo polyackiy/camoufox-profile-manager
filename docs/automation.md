@@ -1,8 +1,7 @@
 # Automation workflows
 
-Unreleased source work tracked in [#122](https://github.com/polyackiy/camoufox-profile-manager/issues/122).
-The 0.6.0 installers do not contain this feature. No standalone release is
-published for this change.
+Automation workflows have been available since 0.7.0.
+[Implementation and acceptance evidence (#122)](https://github.com/polyackiy/camoufox-profile-manager/issues/122).
 
 ## Build and run
 

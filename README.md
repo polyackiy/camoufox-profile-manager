@@ -21,8 +21,8 @@ from it in January still looks like the same computer in June.
 > See [installation evidence and coverage limits](docs/desktop-acceptance.md).
 > Chrome migration remains experimental.
 >
-> For changes in 0.7.0 and the next priorities, see the
-> [changelog](CHANGELOG.md#070---2026-11-06) and [roadmap](docs/roadmap.md).
+> See the [changelog](CHANGELOG.md) for recent changes and the
+> [roadmap](docs/roadmap.md) for upcoming work.
 
 ![The profiles list](docs/assets/screenshot-profiles.png)
 
