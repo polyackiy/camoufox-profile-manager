@@ -25,7 +25,7 @@ import psutil
 from loguru import logger
 
 from ..config import get_settings
-from .action_sync import ActionSync, CaptureInput
+from .action_sync import ActionRun, ActionSync, CaptureInput
 from .socks_relay import SocksRelay
 
 if TYPE_CHECKING:
@@ -642,9 +642,9 @@ class BrowserSessionManager:
             self._note_exit(session)
             await self._close_session(session.profile_id, release_lease=True, notify=True)
 
-    async def _close_session(
+    def _begin_close_session(
         self, profile_id: str, *, release_lease: bool, notify: bool = False
-    ) -> bool:
+    ) -> asyncio.Task[bool] | None:
         task = self._closing.get(profile_id)
         if release_lease:
             self._release_after_close.add(profile_id)
@@ -652,7 +652,7 @@ class BrowserSessionManager:
             session = self.active_sessions.get(profile_id)
             if session is None:
                 self._release_after_close.discard(profile_id)
-                return False
+                return None
 
             action_run = self.action_sync.for_browser(session)
             capture = getattr(session, "action_capture", None)
@@ -689,7 +689,38 @@ class BrowserSessionManager:
 
             task = asyncio.create_task(finish())
             self._closing[profile_id] = task
+        return task
+
+    async def _close_session(
+        self, profile_id: str, *, release_lease: bool, notify: bool = False
+    ) -> bool:
+        task = self._begin_close_session(profile_id, release_lease=release_lease, notify=notify)
+        if task is None:
+            return False
         return await _drain_cleanup(task)
+
+    def begin_action_recovery(self, run: ActionRun) -> tuple[asyncio.Task[bool], ...]:
+        """Close the still-reserved exact cohort without waiting between members."""
+        if run.stopped.is_set() or not all(
+            self.active_sessions.get(member.profile_id) is member
+            and self.action_sync.for_browser(member) is run
+            for member in run.sessions
+        ):
+            return ()
+
+        def observe(task: asyncio.Task[bool]) -> None:
+            # A bounded waiter can leave before the tracked close task fails.
+            if not task.cancelled():
+                task.exception()
+
+        run.stop_for_recovery()
+        tasks = []
+        for member in run.sessions:
+            task = self._begin_close_session(member.profile_id, release_lease=True)
+            assert task is not None  # The entire cohort was checked on this loop without yielding.
+            task.add_done_callback(observe)
+            tasks.append(task)
+        return tuple(tasks)
 
     async def close(self, profile_id: str) -> bool:
         """Close one browser, keeping it tracked until teardown completes."""

@@ -1,5 +1,6 @@
 """Keep the prepared launch callback internal and out of browser receipts."""
 
+import asyncio
 import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -7,7 +8,192 @@ from unittest.mock import AsyncMock
 import pytest
 
 from camoufox_pm.api.principal import Principal
-from camoufox_pm.core.action_sync_service import ActionSyncUnavailable, CaptureLaunch
+from camoufox_pm.core.action_sync_service import (
+    ActionSyncUnavailable,
+    CaptureLaunch,
+    PreparedActionLeader,
+)
+from camoufox_pm.core.browser_session import BrowserSession
+from tests.unit.test_action_sync import prepare, submit
+
+RECOVERY_ACTOR = Principal("session", "recovery-admin")
+RECOVERY_HASH = "f" * 64
+
+
+def prepared_controller(manager, run, leader, capture, authorized=True):
+    authority = SimpleNamespace(
+        is_authenticated=AsyncMock(return_value=authorized),
+        matches_request=lambda actor, token: (actor, token) == (RECOVERY_ACTOR, RECOVERY_HASH),
+    )
+    authorized_cohort = AsyncMock(return_value=authorized)
+    channel = SimpleNamespace(stop=capture.stop, close=AsyncMock())
+    controller = PreparedActionLeader(
+        SimpleNamespace(browser_sessions=manager), leader, authority, None, channel, None, None
+    )
+    controller._run = run
+    controller._bound_authority = SimpleNamespace(authorize=authorized_cohort)
+    return controller, authority, authorized_cohort
+
+
+async def test_recovery_closes_reviewed_cohort_and_discards_waiting_input():
+    entered, closed = asyncio.Event(), asyncio.Event()
+    sequences = []
+
+    async def dispatch(click):
+        sequences.append(click.sequence)
+        entered.set()
+        await closed.wait()
+
+    manager, run, capture, leader, (follower,) = prepare(dispatch)
+    unrelated = BrowserSession("unrelated", SimpleNamespace(__aexit__=AsyncMock()))
+    manager.active_sessions[unrelated.profile_id] = unrelated
+
+    async def finish_transport(*_):
+        closed.set()
+
+    follower.camoufox = SimpleNamespace(__aexit__=AsyncMock(side_effect=finish_transport))
+    controller, _, authorize = prepared_controller(manager, run, leader, capture)
+    try:
+        assert await run.start()
+        assert submit(run, 1)
+        await asyncio.wait_for(entered.wait(), 1)
+        assert submit(run, 2)
+        assert await controller.recover(RECOVERY_ACTOR, RECOVERY_HASH, timeout=1) == "closed"
+        authorize.assert_awaited_once_with(run.sessions)
+        assert run.stopped.is_set() and run.uncertain
+        assert sequences == [1]
+        assert manager.active_sessions == {"unrelated": unrelated}
+        unrelated.camoufox.__aexit__.assert_not_awaited()
+        assert {call.args for call in manager._storage.release_lease.await_args_list} == {
+            (leader.profile_id, "owner"),
+            (follower.profile_id, "owner"),
+        }
+    finally:
+        closed.set()
+        assert await run.stop(timeout=1)
+
+
+async def test_recovery_timeout_and_cancellation_keep_teardown_and_lease_owned():
+    manager, run, capture, leader, (follower,) = prepare(AsyncMock())
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def shutdown(*_):
+        entered.set()
+        await release.wait()
+
+    follower.camoufox = SimpleNamespace(__aexit__=AsyncMock(side_effect=shutdown))
+    controller, authority, _ = prepared_controller(manager, run, leader, capture)
+    closing = None
+    try:
+        attempts = await asyncio.gather(
+            controller.recover(RECOVERY_ACTOR, RECOVERY_HASH, timeout=0.05),
+            controller.recover(RECOVERY_ACTOR, RECOVERY_HASH, timeout=0.05),
+        )
+        assert attempts == ["pending", "pending"]
+        assert entered.is_set()
+        assert manager.active_sessions[follower.profile_id] is follower
+        assert (follower.profile_id, "owner") not in {
+            call.args for call in manager._storage.release_lease.await_args_list
+        }
+        waiter = asyncio.create_task(controller.recover(RECOVERY_ACTOR, RECOVERY_HASH, timeout=1))
+        await asyncio.sleep(0)
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        assert await controller.recover(RECOVERY_ACTOR, RECOVERY_HASH, timeout=0.01) == "pending"
+        closing = asyncio.create_task(controller.close())
+        done, _ = await asyncio.wait((closing,), timeout=0.01)
+        assert not done, "Owner cleanup must keep admission through scoped teardown"
+        authority.is_authenticated.return_value = False
+        assert (
+            await controller.recover(RECOVERY_ACTOR, RECOVERY_HASH, timeout=0.01) == "unavailable"
+        )
+        follower.camoufox.__aexit__.assert_awaited_once()
+    finally:
+        release.set()
+        authority.is_authenticated.return_value = True
+        assert await controller.recover(RECOVERY_ACTOR, RECOVERY_HASH, timeout=1) == "closed"
+        if closing is not None:
+            await asyncio.wait_for(closing, 1)
+
+
+async def test_unconfirmed_recovery_keeps_the_browser_and_lease_for_retry():
+    manager, run, capture, leader, (follower,) = prepare(AsyncMock())
+    follower.camoufox = SimpleNamespace(__aexit__=AsyncMock(side_effect=OSError("SDK close")))
+    controller, _, _ = prepared_controller(manager, run, leader, capture)
+    assert await controller.recover(RECOVERY_ACTOR, RECOVERY_HASH, timeout=1) == "unconfirmed"
+    assert manager.active_sessions == {follower.profile_id: follower}
+    manager._storage.release_lease.assert_awaited_once_with(leader.profile_id, "owner")
+    assert not run.uncertain
+
+    follower.camoufox.__aexit__.side_effect = None
+    assert await manager.close_and_release(follower.profile_id)
+    assert not manager.active_sessions
+
+
+async def test_recovery_keeps_leases_when_a_closed_transport_has_not_settled(monkeypatch):
+    from camoufox_pm.core import browser_session
+
+    monkeypatch.setattr(browser_session, "ACTION_SYNC_DRAIN_SECONDS", 0.02)
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def dispatch(_click):
+        entered.set()
+        await finish.wait()
+
+    manager, run, capture, leader, (follower,) = prepare(dispatch)
+    controller, _, _ = prepared_controller(manager, run, leader, capture)
+    try:
+        assert await run.start()
+        assert submit(run, 1)
+        await asyncio.wait_for(entered.wait(), 1)
+        assert await controller.recover(RECOVERY_ACTOR, RECOVERY_HASH, timeout=1) == "unconfirmed"
+        assert run.draining.is_set() and not run.stopped.is_set() and run.uncertain
+        assert set(manager.active_sessions) == {leader.profile_id, follower.profile_id}
+        manager._storage.release_lease.assert_not_awaited()
+    finally:
+        finish.set()
+        assert await run.stop(timeout=1)
+        assert await manager.close_all() == 2
+
+
+@pytest.mark.parametrize("authorized,replaced", [(False, False), (True, True)])
+async def test_recovery_refuses_revoked_cookie_or_replaced_browser(authorized, replaced):
+    manager, run, capture, leader, (follower,) = prepare(AsyncMock())
+    if replaced:
+        manager.active_sessions[follower.profile_id] = BrowserSession(follower.profile_id, None)
+    controller, _, _ = prepared_controller(manager, run, leader, capture, authorized)
+    before = manager.active_sessions.copy()
+    try:
+        assert await controller.recover(RECOVERY_ACTOR, RECOVERY_HASH, timeout=1) == "unavailable"
+        assert manager.active_sessions == before
+        manager._storage.release_lease.assert_not_awaited()
+    finally:
+        assert await run.stop(timeout=1)
+
+
+async def test_recovery_with_a_different_cookie_never_reaches_cohort_admission():
+    manager, run, capture, leader, _ = prepare(AsyncMock())
+    controller, _, authorize = prepared_controller(manager, run, leader, capture)
+    try:
+        assert await controller.recover(RECOVERY_ACTOR, "e" * 64) == "unavailable"
+        authorize.assert_not_awaited()
+        assert not run.draining.is_set()
+        manager._storage.release_lease.assert_not_awaited()
+    finally:
+        assert await run.stop(timeout=1)
+
+
+async def test_recovery_refuses_to_close_when_authority_lookup_fails():
+    manager, run, capture, leader, _ = prepare(AsyncMock())
+    controller, _, authorize = prepared_controller(manager, run, leader, capture)
+    authorize.side_effect = OSError("temporary storage failure")
+    try:
+        assert await controller.recover(RECOVERY_ACTOR, RECOVERY_HASH) == "unavailable"
+        assert not run.draining.is_set()
+        manager._storage.release_lease.assert_not_awaited()
+    finally:
+        assert await run.stop(timeout=1)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows requires the bundled console host")

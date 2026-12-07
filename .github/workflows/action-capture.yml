@@ -46,7 +46,7 @@ jobs:
       - name: Install locked development and host-build dependencies
         run: uv sync --locked --extra dev --extra build --extra sync
       - name: Validate protocol and host rejection
-        run: uv run --no-sync pytest tests/unit/test_action_capture.py tests/unit/test_action_capture_host.py tests/unit/test_action_capture_extension.py tests/unit/test_action_capture_channel.py tests/unit/test_action_sync_authority.py tests/unit/test_action_sync_tabs.py -q -W error::ResourceWarning -W error::pytest.PytestUnraisableExceptionWarning
+        run: uv run --no-sync pytest tests/unit/test_action_capture.py tests/unit/test_action_capture_host.py tests/unit/test_action_capture_extension.py tests/unit/test_action_capture_channel.py tests/unit/test_action_sync.py tests/unit/test_action_sync_authority.py tests/unit/test_action_sync_service.py tests/unit/test_action_sync_tabs.py -q -W error::ResourceWarning -W error::pytest.PytestUnraisableExceptionWarning
       - name: Install Linux browser libraries
         if: runner.os == 'Linux'
         run: |

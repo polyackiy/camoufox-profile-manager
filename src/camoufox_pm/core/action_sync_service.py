@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 import secrets
 import shlex
@@ -11,7 +12,7 @@ import tempfile
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
 import psutil
@@ -34,6 +35,8 @@ if TYPE_CHECKING:
     from camoufox_pm.api.principal import Principal
 
     from .profile_manager import ProfileManager
+
+RecoveryStatus = Literal["unavailable", "pending", "closed", "unconfirmed"]
 
 
 class ActionSyncUnavailable(RuntimeError):
@@ -172,6 +175,8 @@ class PreparedActionLeader:
         self._resources = resources
         self._owner = asyncio.current_task()
         self._run: ActionRun | None = None
+        self._bound_authority: ActionSyncAuthority | None = None
+        self._recovery: tuple[asyncio.Task[bool], ...] = ()
         self._reader: asyncio.Task[None] | None = None
         self._watcher: asyncio.Task[None] | None = None
 
@@ -228,6 +233,7 @@ class PreparedActionLeader:
                 ),
                 authorize,
             )
+            self._bound_authority = bound
             run = self._run
             self._channel.on_stop(lambda: run.stop_accepting("channel_closed"))
             self._resources.push_async_callback(preparation.pop_all().aclose)
@@ -274,6 +280,46 @@ class PreparedActionLeader:
         except Exception:
             run.stop_accepting("authority_lost")
 
+    async def recover(
+        self, principal: Principal | None, session_hash: str | None, *, timeout: float = 5
+    ) -> RecoveryStatus:
+        """Authorize scoped close and bound the caller's wait for teardown."""
+        run, bound = self._run, self._bound_authority
+        if (
+            run is None
+            or bound is None
+            or not math.isfinite(timeout)
+            or not 0 < timeout <= 5
+            or not self._authority.matches_request(principal, session_hash)
+        ):
+            return "unavailable"
+
+        try:
+            # A later status read can occur after the completed closes released
+            # their leases. Only the original, still-valid login can read it.
+            authorized = (
+                await self._authority.is_authenticated()
+                if self._recovery
+                else await bound.authorize(run.sessions)
+            )
+        except Exception:
+            return "unavailable"
+        if not authorized:
+            return "unavailable"
+        if not self._recovery:
+            self._recovery = self._manager.browser_sessions.begin_action_recovery(run)
+        if not self._recovery:
+            return "unavailable"
+
+        done, pending = await asyncio.wait(self._recovery, timeout=timeout)
+        if pending:
+            return "pending"
+        if any(
+            task.cancelled() or task.exception() is not None or not task.result() for task in done
+        ):
+            return "unconfirmed"
+        return "closed"
+
     async def close(self) -> None:
         """Stop intake immediately and keep all admission until playback settles."""
         self._channel.stop()
@@ -286,6 +332,10 @@ class PreparedActionLeader:
                 await asyncio.gather(*pending, return_exceptions=True)
             if self._run is not None:
                 await self._run.stopped.wait()
+            if self._recovery:
+                # Playback can settle before the final SDK shutdown. Keep this
+                # context's maintenance and profile admissions until both end.
+                await asyncio.wait(self._recovery)
             await self._channel.close()
 
         await _drain_cleanup(asyncio.create_task(finish()))
