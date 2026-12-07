@@ -21,6 +21,7 @@ installation flow.
 
 ### Changed
 - Refresh bundled web dependencies and the Windows CI setup action (#168, #169).
+- Patch security advisories in the web build toolchain.
 
 ### Development
 - Add internal interactive action synchronization checks for an active
