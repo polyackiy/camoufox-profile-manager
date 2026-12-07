@@ -145,8 +145,16 @@ async def test_native_capture_routes_only_selected_trusted_input(local_sites, hu
             previous = await target.locator("#scroll-region").evaluate("region => region.scrollTop")
             try:
                 async with asyncio.timeout(12):
-                    while abs(previous - goal) > 0.5:
-                        wheel = await asyncio.to_thread(broker.events.get, True, 2)
+                    while True:
+                        matched = abs(previous - goal) <= 0.5
+                        try:
+                            wheel = await asyncio.to_thread(
+                                broker.events.get, True, 0.3 if matched else 2
+                            )
+                        except queue.Empty:
+                            if matched:
+                                break
+                            raise
                         assert wheel["kind"] == "scroll" and wheel["delta_y"] > 0
                         assert wheel["delta_mode"] == mode
                         assert wheel["scroll_before"][1] == pytest.approx(previous, abs=0.5)
@@ -175,6 +183,8 @@ async def test_native_capture_routes_only_selected_trusted_input(local_sites, hu
             finally:
                 await tab.close()
             assert await target.evaluate("scrollY") == 0
+            # All packets for the settled wheel gesture were delivered before
+            # navigation, including a possible final subpixel adjustment.
             # Page navigation ends this generation; it must never silently rearm.
             await source.goto(local_sites.second)
             assert await asyncio.to_thread(broker.closed.wait, 10)

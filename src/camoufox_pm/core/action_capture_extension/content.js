@@ -93,23 +93,23 @@
     const hit = document.elementFromPoint(point.x, point.y);
     const target = wheelHitCanBeReviewed(hit) && !hasSensitiveAncestor(hit)
       ? wheelTarget(hit, deltaX, deltaY, {allowMissingAxis: true}) : null;
+    // Gecko can keep a wheel transaction's old child after the list moves or
+    // the wheel reverses. Independently resolve both hits to the same scroller.
+    const eventHit = path.find(node => node instanceof HTMLElement);
+    const eventTarget = eventHit === hit
+      ? target : wheelTarget(eventHit, deltaX, deltaY, {allowMissingAxis: true});
+    if (!target || eventTarget !== target || !path.includes(target)) {
+      flushWheel();
+      wheel = null;
+      return;
+    }
     const now = performance.now();
-    const continuing = target && wheel && !wheel.event.defaultPrevented && wheel.until > now &&
+    const continuing = wheel && !wheel.event.defaultPrevented && wheel.until > now &&
       wheel.target === target && wheel.mode === mode &&
       wheel.point.x === point.x && wheel.point.y === point.y && wheel.point.width === point.width &&
       wheel.point.height === point.height &&
       (Math.sign(wheel.deltaX) === Math.sign(deltaX) || wheelTarget(hit, 1, 0) === null) &&
       (Math.sign(wheel.deltaY) === Math.sign(deltaY) || wheelTarget(hit, 0, 1) === null);
-    // Firefox can retain the original child as the wheel target while a list
-    // moves under a stationary cursor. Only continue inside the same scroller.
-    const eventHit = path.find(node => node instanceof HTMLElement);
-    const sameLatchedRegion = continuing && path.includes(target) &&
-      wheelTarget(eventHit, deltaX, deltaY, {allowMissingAxis: true}) === target;
-    if (!target || (!path.includes(hit) && !sameLatchedRegion)) {
-      flushWheel();
-      wheel = null;
-      return;
-    }
     if (continuing) {
       wheel.event = event;
       wheel.deltaX = deltaX;

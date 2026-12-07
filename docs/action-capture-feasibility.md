@@ -119,8 +119,10 @@ profiles and the source manager with its frozen native helper.
 
 - [#162](https://github.com/polyackiy/camoufox-profile-manager/issues/162): manager-owned admission, administrator cookie authority, exact live session/tab mappings, private IPC access restrictions, installed-host discovery, ordered playback, bounded I/O and stop/drain integration with workflows, updates and shutdown.
 - The loopback adapter uses trusted wheel events and reads the source region's
-  actual scroll offsets. The follower applies those measured offsets after
-  checking its own starting position and geometry. Line and pixel events keep
+  actual scroll offsets. The event path and the live hit must resolve to the
+  same scroll region. A direction change starts from a fresh measurement.
+  The follower applies measured offsets after checking its own starting
+  position and geometry. Line and pixel events keep
   their browser-reported units. Variations in direction on an unavailable axis
   can accompany real movement on the available axis. Every axis that actually
   moves must resolve to the same reviewed region. Physical-device and
