@@ -209,9 +209,9 @@ async def test_a_copied_extension_and_key_cannot_change_the_bound_profile(local_
 
 
 @pytest.mark.browser
-@pytest.mark.parametrize("recover", [False, True], ids=["logout", "recovery"])
+@pytest.mark.parametrize("scenario", ["logout", "recovery", "controller"])
 async def test_manager_routes_reviewed_actions_and_ends_the_session(
-    profile_manager, local_sites, monkeypatch, recover
+    profile_manager, local_sites, monkeypatch, scenario
 ):
     """Use the production channel and lifecycle with a frozen console host."""
     from camoufox_pm.api.principal import Principal
@@ -259,6 +259,21 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
         await page.evaluate(ADD_SCROLL_REGION)
         ready.set_result(page)
 
+    async def exercise_actions(source, target):
+        await source.locator("#go").click()
+        await target.wait_for_function("document.body.dataset.clicks === '1'", timeout=8_000)
+        await source.mouse.move(400, 270)
+        await source.mouse.wheel(0, 100)
+        await source.wait_for_function(SCROLL_REGION_SETTLED, timeout=8_000)
+        position = await source.evaluate(SCROLL_REGION_POSITION)
+        assert position > 0
+        await target.wait_for_function(
+            f"goal => Math.abs({SCROLL_REGION_POSITION} - goal) <= 0.5",
+            arg=position,
+            timeout=8_000,
+        )
+        return position
+
     navigation = asyncio.create_task(navigate_leader())
     try:
         receipt = await manager.launch_browser(follower.id, headless=True)
@@ -271,25 +286,51 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
         await target.goto(local_sites.first)
         await target.evaluate(script)
         await target.evaluate(ADD_SCROLL_REGION)
+        if scenario == "controller":
+            controller = manager.action_controller
+            session_id = await controller.prepare(
+                actor,
+                session_hash,
+                leader_id=leader.id,
+                origin=origin,
+                followers=((follower_session, target),),
+                headless=True,
+            )
+            assert session_id is not None
+            source = await ready
+
+            async def phase(expected):
+                while True:
+                    snapshot = await controller.status(actor, session_hash, session_id)
+                    assert snapshot is not None
+                    assert snapshot.phase != "failed"
+                    if snapshot.phase == expected:
+                        return snapshot
+                    await asyncio.sleep(0.05)
+
+            review = await asyncio.wait_for(phase("paused"), 20)
+            assert review.binding is not None and review.binding.origin == origin
+            assert await target.locator("body").get_attribute("data-clicks") == "0"
+            assert await controller.start(actor, session_hash, session_id, binding=review.binding)
+            await asyncio.wait_for(phase("running"), 10)
+            await exercise_actions(source, target)
+            assert await controller.stop(actor, session_hash, session_id, pause=True)
+            result = await asyncio.wait_for(phase("stopped"), 12)
+            assert result.reason == "paused"
+            assert not result.uncertain
+            assert set(manager.browser_sessions.active_sessions) == {leader.id, follower.id}
+            assert not await controller.start(
+                actor, session_hash, session_id, binding=review.binding
+            )
+            return
         async with manager.prepare_action_capture(
             actor, session_hash, profile_id=leader.id, origin=origin, headless=True
         ) as prepared:
             source = await ready
             run = await prepared.prepare(prepared.binding, ((follower_session, target),))
             assert await prepared.start()
-            await source.locator("#go").click()
-            await target.wait_for_function("document.body.dataset.clicks === '1'", timeout=8_000)
-            await source.mouse.move(400, 270)
-            await source.mouse.wheel(0, 100)
-            await source.wait_for_function(SCROLL_REGION_SETTLED, timeout=8_000)
-            position = await source.evaluate(SCROLL_REGION_POSITION)
-            assert position > 0
-            await target.wait_for_function(
-                f"goal => Math.abs({SCROLL_REGION_POSITION} - goal) <= 0.5",
-                arg=position,
-                timeout=8_000,
-            )
-            if recover:
+            position = await exercise_actions(source, target)
+            if scenario == "recovery":
                 async with asyncio.timeout(30):
                     while (status := await prepared.recover(actor, session_hash)) == "pending":
                         continue
@@ -319,4 +360,6 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
     finally:
         navigation.cancel()
         await asyncio.gather(navigation, return_exceptions=True)
+        manager.action_controller.begin_shutdown()
         await manager.close_all_browsers()
+        await manager.action_controller.shutdown()

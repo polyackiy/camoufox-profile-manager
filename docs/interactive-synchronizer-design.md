@@ -231,3 +231,12 @@ remains held through playback drain and scoped teardown. If exit remains
 unconfirmed, the browser stays tracked with its lease for ordinary Close
 recovery. An SDK that never returns leaves that browser pending. Regular Stop
 still drains the run and leaves the browsers open.
+
+The internal controller owns the prepared cohort from review through teardown.
+It prepares with capture paused. Only the originating administrator login can
+start it, and Start names the exact reviewed leader tab, origin, and viewport.
+Pause and Stop revoke admission while preserving the browser group. A new Start
+requires preparing and confirming a fresh cohort. Status reports active drain
+and uncertain input outcomes. Application shutdown revokes the controller before
+closing browsers and waits for its task before releasing profile leases and
+closing the database. The status and control surface is internal to the manager.
