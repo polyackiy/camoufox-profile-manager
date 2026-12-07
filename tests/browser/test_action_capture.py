@@ -13,7 +13,7 @@ import pytest
 from camoufox import AsyncCamoufox
 from scripts.action_sync_probe import capture_probe
 
-from camoufox_pm.core.action_capture import encode_message, message_proof
+from camoufox_pm.core.action_capture import encode_message
 from camoufox_pm.core.action_sync import Scroll
 from camoufox_pm.core.action_sync_tabs import ReviewedTab
 from camoufox_pm.core.models import BrowserSettings, Profile
@@ -213,6 +213,11 @@ async def test_a_copied_extension_and_key_cannot_change_the_bound_profile(local_
 
 PHYSICAL_DEVICE = os.environ.get("CPM_ACTION_PHYSICAL_DEVICE")
 PHYSICAL_SCROLL_TIMEOUT = 25_000
+PHYSICAL_SCROLL_COUNTS = """() => {
+    const region = document.querySelector('#scroll-region');
+    return [Number(region.dataset.wheels), Number(region.dataset.scrolls),
+            Number(region.dataset.outerScrolls)];
+}"""
 
 
 async def label_physical_window(page, role):
@@ -225,7 +230,16 @@ async def label_physical_window(page, role):
             prompt.id = 'scroll-prompt';
             prompt.textContent = role === 'LEADER' ? 'Wait for the prompt.' : 'Watch this window.';
             document.body.prepend(heading, prompt);
+            document.body.style.minHeight = '2300px';
             const region = document.querySelector('#scroll-region');
+            Object.assign(region.dataset, {wheels: 0, scrolls: 0, outerScrolls: 0});
+            window.addEventListener('wheel', (event) => {
+                if (event.isTrusted) region.dataset.wheels++;
+            }, true);
+            region.addEventListener('scroll', () => region.dataset.scrolls++);
+            document.addEventListener('scroll', (event) => {
+                if (event.target === document) region.dataset.outerScrolls++;
+            }, true);
             Object.assign(region.style, {
                 left: '32px', top: '220px', width: '450px', height: '230px',
                 outline: 'solid 3px #145cac', background: '#eaf3ff',
@@ -240,15 +254,17 @@ async def label_physical_window(page, role):
 
 async def observe_physical_scroll(page, prompt, direction):
     previous = await page.evaluate(SCROLL_REGION_POSITION)
+    wheels, _, _ = await page.evaluate(PHYSICAL_SCROLL_COUNTS)
     await page.locator("#scroll-prompt").evaluate("(node, text) => node.textContent = text", prompt)
     print(prompt, flush=True)
     await page.wait_for_function(
-        """({previous, direction}) => {
+        """({previous, direction, wheels}) => {
             const region = document.querySelector('#scroll-region');
-            return (region.scrollTop - previous) * direction > 1 &&
+            return Number(region.dataset.wheels) > wheels &&
+              (region.scrollTop - previous) * direction > 1 &&
               performance.now() - Number(region.dataset.movedAt) > 400;
         }""",
-        arg={"previous": previous, "direction": direction},
+        arg={"previous": previous, "direction": direction, "wheels": wheels},
         timeout=PHYSICAL_SCROLL_TIMEOUT,
     )
     return await page.evaluate(SCROLL_REGION_POSITION)
@@ -256,6 +272,8 @@ async def observe_physical_scroll(page, prompt, direction):
 
 async def exercise_physical_scroll(source, target):
     await source.bring_to_front()
+    for page in (source, target):
+        assert await page.evaluate("document.scrollingElement.scrollHeight > innerHeight")
     steps = [("Scroll down slowly in the blue area, then wait.", 1)]
     if PHYSICAL_DEVICE == "trackpad":
         steps.append(("Swipe down quickly once. Lift your fingers and let the scroll settle.", 1))
@@ -263,16 +281,67 @@ async def exercise_physical_scroll(source, target):
     for prompt, direction in steps:
         position = await observe_physical_scroll(source, prompt, direction)
         await target.wait_for_function(
-            f"goal => Math.abs({SCROLL_REGION_POSITION} - goal) <= 0.5",
+            """goal => {
+                const region = document.querySelector('#scroll-region');
+                return Math.abs(region.scrollTop - goal) <= 0.5 &&
+                  performance.now() - Number(region.dataset.movedAt) > 250;
+            }""",
             arg=position,
             timeout=8_000,
         )
+        assert await source.evaluate("scrollY") == 0
         assert await target.evaluate("scrollY") == 0
+        wheels, _, outer_scrolls = await target.evaluate(PHYSICAL_SCROLL_COUNTS)
+        assert wheels == outer_scrolls == 0
         print("Follower matched the leader.", flush=True)
     return await target.evaluate(SCROLL_REGION_POSITION)
 
 
-async def verify_closed_profile_archives(manager, profile_id, markers, root):
+class CaptureArchiveEvidence:
+    """Retain the canaries in memory without exposing them in failure diagnostics."""
+
+    COOKIE = "closed-profile-acceptance-canary"
+
+    def __init__(self):
+        self._markers = set()
+        self._kinds = set()
+
+    def remember_channel(self, channel):
+        if not channel._key or not channel._challenge:
+            pytest.fail("The native channel lacks validation canaries", pytrace=False)
+        self._markers.update(
+            (channel._key, channel._key.hex().encode(), channel._challenge.encode())
+        )
+
+    def remember_submit(self, action, proof):
+        self._kinds.add(action["kind"])
+        self._markers.update((encode_message(action), json.dumps(action).encode(), proof.encode()))
+
+    def check_archive(self, path):
+        if self._kinds != {"click", "scroll"}:
+            pytest.fail("The channel did not submit both test action types", pytrace=False)
+        cookie_found = False
+        try:
+            with zipfile.ZipFile(path) as archive:
+                for name in archive.namelist():
+                    content = archive.read(name)
+                    if any(
+                        marker in content or marker in name.encode() for marker in self._markers
+                    ):
+                        pytest.fail(
+                            "A closed-profile archive included native capture data", pytrace=False
+                        )
+                    if name.endswith("/cookies.sqlite") and self.COOKIE.encode() in content:
+                        cookie_found = True
+        except (OSError, RuntimeError, zipfile.BadZipFile):
+            pytest.fail("Could not inspect a closed-profile archive", pytrace=False)
+        if not cookie_found:
+            pytest.fail(
+                "A closed-profile archive lacked the test's persistent cookie", pytrace=False
+            )
+
+
+async def verify_closed_profile_archives(manager, profile_id, evidence, root):
     from camoufox_pm.core.backups import ProfileBackupManager
     from camoufox_pm.core.profile_operations import (
         profile_data_path,
@@ -299,12 +368,7 @@ async def verify_closed_profile_archives(manager, profile_id, markers, root):
             installed_compatibility(),
         )
     for path in (exported, manager_backups.directory / f"{backup['id']}.zip", snapshot):
-        with zipfile.ZipFile(path) as archive:
-            assert any(item.endswith("/cookies.sqlite") for item in archive.namelist())
-            for name in archive.namelist():
-                content = archive.read(name)
-                if any(marker in content or marker in name.encode() for marker in markers):
-                    pytest.fail("A closed-profile archive included native capture data")
+        evidence.check_archive(path)
 
 
 @pytest.mark.browser
@@ -348,14 +412,21 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
     monkeypatch.setattr(ProfileManager, "_launch_browser", launch_offline)
     manager = profile_manager
     physical = scenario == "physical"
-    observed_actions = []
+    evidence = CaptureArchiveEvidence()
     if scenario == "recovery":
         read_event = CaptureChannel.read_event
 
         async def record_action(self, submit=None):
-            action = await read_event(self, submit)
-            observed_actions.append(action)
-            return action
+            if submit is None:
+                return await read_event(self)
+
+            def record_submission(action, proof):
+                if not submit(action, proof):
+                    return False
+                evidence.remember_submit(action, proof)
+                return True
+
+            return await read_event(self, record_submission)
 
         monkeypatch.setattr(CaptureChannel, "read_event", record_action)
     actor = Principal("session", username="capture-admin")
@@ -426,7 +497,7 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
                 headless=not physical,
             )
             assert session_id is not None
-            source = await ready
+            source = await asyncio.wait_for(ready, timeout=150)
 
             async def phase(expected):
                 while True:
@@ -450,7 +521,10 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
             result = await asyncio.wait_for(phase("stopped"), 12)
             assert result.reason == ("requested" if physical else "paused")
             if physical:
+                previous_counts = await target.evaluate(PHYSICAL_SCROLL_COUNTS)
                 await observe_physical_scroll(source, "Stopped. Scroll down once more.", 1)
+                await asyncio.sleep(0.8)
+                assert await target.evaluate(PHYSICAL_SCROLL_COUNTS) == previous_counts
                 assert await target.evaluate(SCROLL_REGION_POSITION) == pytest.approx(
                     position, abs=0.5
                 )
@@ -467,13 +541,12 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
             source = await ready
             run = await prepared.prepare(prepared.binding, ((follower_session, target),))
             if scenario == "recovery":
-                key = prepared._channel._key
-                challenge = prepared._channel._challenge
+                evidence.remember_channel(prepared._channel)
                 await source.context.add_cookies(
                     [
                         {
                             "name": "acceptance_cookie",
-                            "value": "closed-profile",
+                            "value": evidence.COOKIE,
                             "url": local_sites.first,
                             "expires": time.time() + 3600,
                         }
@@ -509,19 +582,8 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
                 )
             assert not await prepared.start()
         if scenario == "recovery":
-            assert {action["kind"] for action in observed_actions} == {"click", "scroll"}
-            assert key and challenge
-            markers = {key, key.hex().encode(), challenge.encode()}
-            for action in observed_actions:
-                markers.update(
-                    (
-                        encode_message(action),
-                        json.dumps(action).encode(),
-                        message_proof(key, challenge, action).encode(),
-                    )
-                )
             await verify_closed_profile_archives(
-                manager, leader.id, markers, manager.data_dir / "capture-archives"
+                manager, leader.id, evidence, manager.data_dir / "capture-archives"
             )
     finally:
         navigation.cancel()
