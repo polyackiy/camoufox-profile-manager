@@ -3,6 +3,7 @@ const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const root = path.resolve(__dirname, '../../src/camoufox_pm/core/action_capture_extension');
+async function main() {
 const documentId = '07'.repeat(16);
 const event = () => ({listeners: [], addListener(fn) { this.listeners.push(fn); }});
 let nativeMessages = [], stopped = false, sent = [];
@@ -14,25 +15,34 @@ const sender={id:'addon',frameId:0,url:'https://site.test/?private',tab:{id:8,ac
 receive({kind:'ready',document:documentId,width:900,height:700},sender);
 assert.equal(nativeMessages.length,1);
 native.onMessage.listeners[0]({arm:true});
-receive({kind:'click',generation:'g',document:documentId,width:900,height:700,x:10,y:20},sender);
+const inputMessage = {kind:'click',generation:'g',document:documentId,width:900,height:700,x:10,y:20};
+receive(inputMessage,sender);
+assert.equal(nativeMessages.length,1,'Input must wait for the tab to confirm arm');
+await Promise.resolve();
 assert.equal(nativeMessages.length,2);
+assert.equal(nativeMessages[1].kind,'armed');
+assert.equal(nativeMessages[1].tab,8);
+assert.equal(nativeMessages[1].generation,'g');
+native.onMessage.listeners[0]({accepted:true});
+receive(inputMessage,sender);
+assert.equal(nativeMessages.length,3);
 native.onMessage.listeners[0]({accepted:true});
 assert.equal(stopped,false,'Acknowledgement must not disconnect the capture stream');
 receive({kind:'scroll',generation:'g',document:documentId,width:900,height:700,x:10,y:20,delta_x:0,delta_y:100},sender);
-assert.equal(nativeMessages.length,3);
-assert.equal(nativeMessages[2].sequence,2);
-assert.equal(nativeMessages[2].document,undefined);
+assert.equal(nativeMessages.length,4);
+assert.equal(nativeMessages[3].sequence,2);
+assert.equal(nativeMessages[3].document,undefined);
 assert.equal(sent[0].document,documentId);
-assert.equal(nativeMessages[2].origin,'https://site.test');
+assert.equal(nativeMessages[3].origin,'https://site.test');
 assert.equal(JSON.stringify(nativeMessages).includes('private'),false);
 for(const other of [{...sender,id:'different'},{...sender,frameId:3}]) {
  receive({kind:'click',generation:'g'},other);
 }
-assert.equal(nativeMessages.length,3);
+assert.equal(nativeMessages.length,4);
 browser.tabs.onUpdated.listeners[0](8,{url:'https://other.test'});
 assert.equal(stopped,true);
 receive({kind:'click',generation:'g'},sender);
-assert.equal(nativeMessages.length,3);
+assert.equal(nativeMessages.length,4);
 console.log('background acknowledgement, origin, sender/frame and stop contracts passed');
 
 // Opaque shadow hosts can hide editable descendants from composedPath().
@@ -124,3 +134,10 @@ const replacement = {runtime:{onMessage:event(),sendMessage(){return Promise.res
 vm.runInNewContext(fs.readFileSync(path.join(root,'content.js'),'utf8'),{browser:replacement,document:replacementDoc,window:win,crypto:{getRandomValues:(bytes)=>bytes.fill(12)},innerWidth:900,innerHeight:700,Element,HTMLLabelElement,addEventListener(){}});
 assert.equal(replacement.runtime.onMessage.listeners[0]({kind:'arm',generation:'g',document:documentId}),undefined);
 assert.equal(replacementListeners.size,0);
+
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

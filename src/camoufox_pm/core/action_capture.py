@@ -100,6 +100,14 @@ def message_proof(key: bytes, challenge: str, value: dict) -> str:
     return hmac.new(key, challenge.encode() + encode_message(value), hashlib.sha256).hexdigest()
 
 
+def validate_arm_ack(value: dict, generation: str, tab: int) -> None:
+    if (
+        value != {"kind": "armed", "generation": generation, "tab": tab}
+        or type(value.get("tab")) is not int
+    ):
+        raise CaptureRejected()
+
+
 def _validate_scroll(value: dict) -> None:
     mode = value["delta_mode"]
     if type(mode) is not int or mode not in (0, 1):

@@ -1,7 +1,7 @@
 /* Only this privileged background talks to native messaging. No external listener. */
 const config = CPM_CAPTURE_CONFIG;
 let native = null;
-let bound = null, documentId = null, sequence = 0, stopped = false;
+let bound = null, documentId = null, sequence = 0, stopped = false, armed = false;
 function stop() {
   if (stopped) return;
   stopped = true;
@@ -17,7 +17,10 @@ native.onMessage.addListener((message) => {
     browser.tabs.sendMessage(bound, {
       kind: 'arm', generation: config.generation, document: documentId,
     }, {frameId: 0}).then((response) => {
-      if (response?.armed !== true) stop();
+      if (stopped) return;
+      if (response?.armed !== true || armed) { stop(); return; }
+      native.postMessage({kind: 'armed', tab: bound, generation: config.generation});
+      armed = true;
     }).catch(stop);
   } else stop();
 });
@@ -38,6 +41,7 @@ browser.runtime.onMessage.addListener((value, sender) => {
       value.kind === 'ready' || value.kind === 'invalidated') {
     stop();
   } else if (value.generation === config.generation && ['click', 'scroll'].includes(value.kind)) {
+    if (!armed) return;
     const {document: _document, ...input} = value;
     native.postMessage({...input, tab: bound, origin, sequence: ++sequence});
   } else stop();
