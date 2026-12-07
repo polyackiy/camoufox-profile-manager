@@ -232,8 +232,8 @@ async def test_manager_routes_a_reviewed_click_and_ends_the_session(
                 assert status == "closed"
                 assert run.stopped.is_set()
                 assert not manager.browser_sessions.active_sessions
-                assert await manager.storage.get_lease(leader.id) is None
-                assert await manager.storage.get_lease(follower.id) is None
+                assert await manager.storage.get_lease(leader.id) == (None, None)
+                assert await manager.storage.get_lease(follower.id) == (None, None)
             else:
                 assert await manager.storage.delete_session(session_hash)
                 await asyncio.wait_for(run.stopped.wait(), 5)
