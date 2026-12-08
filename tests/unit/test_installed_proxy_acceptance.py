@@ -96,12 +96,19 @@ def test_observer_gate_requires_explicit_launch_acknowledgment_and_a_new_nonce(t
             assert client.get(base + "/gate/" + "b" * 24).text == "wait"
 
 
-def test_new_protocol_profiles_finish_public_backup_before_any_launch(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("platform", "profile_os"), [("darwin", "macos"), ("linux", "linux"), ("win32", "windows")]
+)
+def test_new_protocol_profiles_finish_public_backup_before_any_launch(
+    tmp_path, monkeypatch, platform, profile_os
+):
+    monkeypatch.setattr(harness.sys, "platform", platform)
     calls = []
 
     def call(path, body):
         calls.append(path)
         if path == "/profiles":
+            assert body["browser_settings"] == {"os": profile_os}
             return {"id": "target", "storage_path": str(tmp_path / "data" / "target")}
         assert path == "/system/backups" and body == {"profile_ids": ["target"]}
         return {"data": {"backups": [{"profile_id": "target"}]}}
@@ -307,10 +314,12 @@ def test_workflow_diagnostics_allowlist_states_without_identity_or_error_text():
                     "state": "failed",
                     "message": private,
                     "error_code": private,
+                    "conflict_reason": private,
                     "steps": [{"state": private, "name": private, "url": private}],
                 },
                 {
                     "state": "skipped",
+                    "conflict_reason": "startup_tab_changed",
                     "message": "Profile is already open or busy. Close it before retrying.",
                     "steps": [],
                 },
@@ -321,6 +330,26 @@ def test_workflow_diagnostics_allowlist_states_without_identity_or_error_text():
     assert result["targets"][0]["steps"] == ["unknown"]
     assert result["targets"][0]["error_code"] is None
     assert result["targets"][1]["category"] == "busy"
+    assert result["targets"][0]["conflict_reason"] is None
+    assert result["targets"][1]["conflict_reason"] == "startup_tab_changed"
+
+
+def test_first_http_evidence_counts_only_this_navigation_and_its_receipt():
+    path = "/proof/fixture-http"
+    health = b"GET http://api.ipify.org/ HTTP/1.1"
+    target = b"GET http://cpm-origin.invalid:2345/proof/fixture-http HTTP/1.1"
+    receipt = b"GET /receipt/fixture-http HTTP/1.1"
+    events = [("challenge", health), ("request", health), ("origin", health)]
+    assert not any(harness.first_http_evidence(events, path).values())
+    events.append(("challenge", target))
+    assert harness.first_http_evidence(events, path) == {
+        "proxy_challenged": True,
+        "proxy_accepted": False,
+        "origin_reached": False,
+        "receipt_reached": False,
+    }
+    events.extend([("request", target), ("origin", target), ("origin", receipt)])
+    assert all(harness.first_http_evidence(events, path).values())
 
 
 @pytest.mark.parametrize("relative", ["..", "../user-browser", "."])

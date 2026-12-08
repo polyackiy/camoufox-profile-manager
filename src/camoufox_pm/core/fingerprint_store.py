@@ -19,9 +19,11 @@ that is trivial to detect and worse than no spoofing at all.
 import json
 import re
 from functools import lru_cache
-from typing import Any
+from typing import Any, Literal
 
 from loguru import logger
+
+from .renderer_probe import configure_renderer_probe
 
 # Prefixes whose values describe the machine. These are frozen for the life of
 # the profile: navigator, screen/window geometry, GPU, and the noise seeds that
@@ -207,6 +209,7 @@ def resolve(launch_options: dict[str, Any], preset: dict[str, Any] | None = None
             config.setdefault("navigator.hardwareConcurrency", cores)
             constraints["config"] = config
 
+    configure_renderer_probe()
     try:
         resolved = camoufox_launch_options(**constraints)
         # Windows limits each chunk to 2047 characters; fonts and WebGL data
@@ -437,7 +440,10 @@ def get_preset(preset_id: str) -> dict[str, Any] | None:
 
 
 def summarize(
-    fingerprint: dict[str, Any] | None, settings_os: str | None = None
+    fingerprint: dict[str, Any] | None,
+    settings_os: str | None = None,
+    *,
+    selected_major: int | None | Literal["managed"] = "managed",
 ) -> dict[str, Any] | None:
     """Describe a pinned fingerprint in the few values worth showing a user.
 
@@ -455,7 +461,7 @@ def summarize(
     width = fingerprint.get("screen.width")
     height = fingerprint.get("screen.height")
     fonts = fingerprint.get("fonts")
-    installed = installed_major()
+    installed = installed_major() if selected_major == "managed" else selected_major
     pinned = pinned_os(fingerprint)
     return {
         "user_agent": fingerprint.get("navigator.userAgent"),
@@ -468,7 +474,7 @@ def summarize(
         # So the UI can offer an update without re-deriving this itself.
         "browser_major": browser_major(fingerprint),
         "installed_major": installed,
-        "browser_outdated": is_outdated(fingerprint, installed),
+        "browser_outdated": installed is not None and is_outdated(fingerprint, installed),
         "pinned_os": pinned,
         "settings_os": settings_os,
         "os_mismatch": bool(pinned and settings_os and pinned != settings_os),

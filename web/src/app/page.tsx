@@ -103,6 +103,8 @@ export default function ProfilesPage() {
     label: string
     run: () => Promise<void>
   }>(null)
+  const [archive, setArchive] = useState<{ file: File } | { profile: Profile } | null>(null)
+  const [includePath, setIncludePath] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
   const [cookiesFor, setCookiesFor] = useState<Profile | null>(null)
   const [extensionsFor, setExtensionsFor] = useState<Profile | null>(null)
@@ -344,10 +346,10 @@ export default function ProfilesPage() {
     URL.revokeObjectURL(url)
   }
 
-  async function exportArchive(profile: Profile) {
+  async function exportArchive(profile: Profile, includeExecutablePath = false) {
     toast('info', t('Packing the profile…'), t('Cookies and history make this take a moment.'))
     try {
-      const blob = await profilesAPI.exportArchive(profile.id)
+      const blob = await profilesAPI.exportArchive(profile.id, includeExecutablePath)
       const safe = profile.name.replace(/[^A-Za-z0-9_.-]+/g, '-').replace(/^-|-$/g, '')
       download(blob, `${safe || profile.id}.camoufox.zip`)
       toast(
@@ -360,12 +362,9 @@ export default function ProfilesPage() {
     }
   }
 
-  async function importArchive(event: React.ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0]
-    event.target.value = ''
-    if (!file) return
+  async function importArchive(file: File, includeExecutablePath: boolean) {
     try {
-      const profile = await profilesAPI.importArchive(file)
+      const profile = await profilesAPI.importArchive(file, includeExecutablePath)
       toast('ok', t('Profile imported'), profile.name)
       loadProfiles()
     } catch (err) {
@@ -650,7 +649,14 @@ export default function ProfilesPage() {
             ref={archiveRef}
             type="file"
             accept=".zip"
-            onChange={importArchive}
+            onChange={(event) => {
+              const file = event.target.files?.[0]
+              event.target.value = ''
+              if (file) {
+                setIncludePath(false)
+                setArchive({ file })
+              }
+            }}
             className="hidden"
           />
           <button
@@ -954,7 +960,12 @@ export default function ProfilesPage() {
                               icon={<PackageOpen size={13} />}
                               allowed={can(profile, 'export')} label={t('Export…')}
                               onClick={() => {
-                                exportArchive(profile)
+                                if (canManageAccess && profile.browser_settings.executable_path) {
+                                  setIncludePath(false)
+                                  setArchive({ profile })
+                                } else {
+                                  void exportArchive(profile)
+                                }
                                 closeMenu(profile.id)
                               }}
                             />
@@ -1032,6 +1043,22 @@ export default function ProfilesPage() {
         onConfirm={runConfirmed}
         onCancel={() => setConfirm(null)}
       />
+
+      {archive && <Modal open title={'file' in archive ? t('Import a profile archive') : t('Export profile archive')}
+        subtitle={'file' in archive ? archive.file.name : archive.profile.name} width={440} onClose={() => setArchive(null)}
+        footer={<>
+          <button className="btn btn-default" onClick={() => setArchive(null)}>{t('Cancel')}</button>
+          <button className="btn btn-primary" onClick={() => {
+            if ('file' in archive) void importArchive(archive.file, includePath)
+            else void exportArchive(archive.profile, includePath)
+            setArchive(null)
+          }}>{'file' in archive ? t('Import') : t('Export')}</button>
+        </>}>
+        <label className="flex items-start gap-2">
+          <input type="checkbox" checked={includePath} onChange={(event) => setIncludePath(event.target.checked)} />
+          {'file' in archive ? t('Use the Camoufox executable path from this trusted archive') : t('Include the local Camoufox executable path')}
+        </label>
+      </Modal>}
 
       <Modal
         open={exportOpen}

@@ -319,13 +319,17 @@ async def update_profile(profile_id: str, request: ProfileUpdateRequest):
                 browser_updates[key] = sent[field]
 
         if browser_updates:
-            current_profile = await profile_manager.get_profile(profile_id)
-            if current_profile and current_profile.browser_settings:
-                merged = current_profile.browser_settings.model_dump()
-                merged.update(browser_updates)
-                updates["browser_settings"] = merged
-            else:
-                updates["browser_settings"] = browser_updates
+            browser_updates.pop("executable_version", None)
+            if not is_admin():
+                if "executable_path" in browser_updates:
+                    raise HTTPException(403, "Administrator access required for browser selection")
+                if "proxy_auth" in browser_updates:
+                    current = await profile_manager.get_profile(profile_id)
+                    if current is None:
+                        raise HTTPException(404, "Profile not found")
+                    if browser_updates.pop("proxy_auth") != current.browser_settings.proxy_auth:
+                        raise HTTPException(403, "Administrator access required for proxy changes")
+            updates["browser_settings"] = browser_updates
 
         # Apply the update
         updated_profile = await profile_manager.update_profile(
@@ -351,6 +355,8 @@ async def update_profile(profile_id: str, request: ProfileUpdateRequest):
         # mistake, not a server fault.
         logger.warning(f"Rejected invalid update for profile {profile_id}: {e}")
         raise ApiError(422, validation_message(e.errors()), details=e.errors()) from e
+    except ValueError as exc:
+        raise HTTPException(422, str(exc) if is_admin() else "Invalid profile settings") from exc
     except Exception as e:
         logger.error(f"Failed to update profile {profile_id}: {e}")
         raise HTTPException(
@@ -719,8 +725,10 @@ async def clear_profiles_geography(request: ClearGeographyRequest):
     response_class=FileResponse,
     responses={200: {"content": {"application/zip": {}}, "description": "The profile archive"}},
 )
-async def export_profile(profile_id: str):
+async def export_profile(profile_id: str, include_executable_path: bool = False):
     """Stream a profile archive."""
+    if include_executable_path:
+        await require_admin()
     await require_profile_access(profile_id, "export")
     profile_manager = get_profile_manager()
     profile = await profile_manager.get_profile(profile_id)
@@ -734,7 +742,9 @@ async def export_profile(profile_id: str):
     destination = Path(handle.name)
 
     try:
-        await profile_manager.export_profile(profile_id, destination)
+        await profile_manager.export_profile(
+            profile_id, destination, include_executable_path=include_executable_path
+        )
     except (ValueError, ProfileLocked) as exc:
         destination.unlink(missing_ok=True)
         # A running browser is a state conflict, not a bad request — whether it
@@ -753,7 +763,7 @@ async def export_profile(profile_id: str):
     try:
         return await authorized_file_response(
             destination,
-            [profile_id],
+            [] if include_executable_path else [profile_id],
             media_type="application/zip",
             filename=f"{safe_name}.camoufox.zip",
             background=BackgroundTask(destination.unlink, missing_ok=True),
@@ -775,6 +785,7 @@ async def import_profile(
     file: UploadFile = File(...),
     name: str | None = None,
     form_name: str | None = Form(default=None, alias="name"),
+    include_executable_path: bool = False,
 ):
     """Restore a profile from an uploaded archive.
 
@@ -792,7 +803,9 @@ async def import_profile(
     try:
         shutil.copyfileobj(file.file, handle)
         handle.close()
-        profile = await profile_manager.import_profile(source, name=name)
+        profile = await profile_manager.import_profile(
+            source, name=name, include_executable_path=include_executable_path
+        )
         return ProfileResponse.from_profile(profile)
     except (ValueError, zipfile.BadZipFile) as exc:
         raise HTTPException(

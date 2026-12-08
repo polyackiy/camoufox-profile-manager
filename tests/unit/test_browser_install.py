@@ -20,7 +20,8 @@ from camoufox_pm.core.browser_session import BrowserLaunchError
 @pytest.fixture
 def upstream_cache(tmp_path, monkeypatch):
     """Every upstream cache path is temporary; imports never start downloads."""
-    from camoufox import addons, fpgen_model, geolocation, multiversion, pkgman
+    from camoucore import fpgen_model, geolocation
+    from camoufox import addons, multiversion, pkgman
 
     browser = tmp_path / "browser"
     browser.mkdir()
@@ -118,7 +119,7 @@ def test_missing_location_database_blocks_launch(upstream_cache):
 
 
 def test_missing_fpgen_model_blocks_launch_without_downloading(upstream_cache, monkeypatch):
-    from camoufox import fpgen_model
+    from camoucore import fpgen_model
 
     write_resources(upstream_cache)
     monkeypatch.setattr(fpgen_model, "is_pinned", lambda: False)
@@ -136,7 +137,7 @@ def test_incompatible_browser_interface_is_not_ready(upstream_cache, monkeypatch
 
 
 def test_explicit_setup_prepares_the_pinned_model(upstream_cache, monkeypatch):
-    from camoufox import fpgen_model
+    from camoucore import fpgen_model
 
     write_resources(upstream_cache)
     model = Mock()

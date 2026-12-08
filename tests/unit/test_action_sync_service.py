@@ -270,6 +270,7 @@ async def test_private_capture_configuration_never_enters_launch_receipt(
         assert "CPM_ACTION_CAPTURE_PROBE" not in public[0]
         assert "private-native-token" not in str(receipt)
         assert "CPM_ACTION_CAPTURE_PROBE" not in session.camoufox.options["from_options"]["env"]
+        assert session.camoufox.options["telemetry"] is False
         assert session.action_capture is channel
     finally:
         await profile_manager.close_all_browsers()

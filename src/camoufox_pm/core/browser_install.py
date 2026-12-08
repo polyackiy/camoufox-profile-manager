@@ -6,6 +6,7 @@ upstream package owns release selection and layout; no browser files are patched
 
 import hashlib
 import json
+import os
 import re
 import sys
 import threading
@@ -155,8 +156,8 @@ def _complete_bundle(build: Path) -> bool:
 def browser_resources_ready() -> bool:
     """The files a normal launch otherwise downloads without a progress UI."""
     try:
-        from camoufox.fpgen_model import is_pinned
-        from camoufox.geolocation import MMDB_DIR, load_geoip_config
+        from camoucore.fpgen_model import is_pinned
+        from camoucore.geolocation import MMDB_DIR, load_geoip_config
 
         config = load_geoip_config()
         return is_pinned() and all(
@@ -167,10 +168,61 @@ def browser_resources_ready() -> bool:
         return False
 
 
-def ensure_browser_ready() -> None:
+def managed_executable() -> Path | None:
+    """Locate the currently selected managed browser without triggering a download."""
+    from camoufox.multiversion import get_active_path
+    from camoufox.pkgman import launch_path
+
+    try:
+        active = get_active_path()
+        return Path(launch_path(active)).resolve(strict=True) if active is not None else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def custom_browser_version(executable_path: str) -> str:
+    """Read build metadata without executing the administrator-selected program."""
+    from camoufox.pkgman import build_file
+    from camoufox.utils import resolve_verstr
+
+    executable = Path(executable_path)
+    try:
+        if (
+            not executable.is_absolute()
+            or not executable.is_file()
+            or not os.access(executable, os.X_OK)
+        ):
+            raise ValueError
+        if os.name == "nt" and executable.suffix.lower() != ".exe":
+            raise ValueError
+    except (OSError, ValueError):
+        raise ValueError("Select an absolute path to a browser executable file") from None
+    ini = build_file(executable, "application.ini")
+    try:
+        if not ini.is_file():
+            raise ValueError
+        version = resolve_verstr(executable)
+        if not re.fullmatch(r"[0-9]{1,6}(?:[.][0-9A-Za-z.+_-]{1,120})?", version):
+            raise ValueError
+        return version
+    except (OSError, ValueError):
+        raise ValueError(
+            "The browser executable needs an application.ini with a valid App Version"
+        ) from None
+
+
+def ensure_browser_ready(executable_path: str | None = None) -> None:
     from .browser_session import BrowserLaunchError
 
-    if not installed_browser()[0] or not browser_resources_ready():
+    if executable_path is not None:
+        try:
+            custom_browser_version(executable_path)
+        except ValueError as exc:
+            raise BrowserLaunchError(str(exc)) from exc
+        installed = True
+    else:
+        installed = installed_browser()[0]
+    if not installed or not browser_resources_ready():
         raise BrowserLaunchError(
             "The browser needs setup. Open Settings and click Install browser before launching a profile."
         )
@@ -292,8 +344,8 @@ class BrowserInstaller:
             )
 
     def _install(self, github_token: SecretStr | None = None) -> None:
-        from camoufox.fpgen_model import ensure_fpgen_model
-        from camoufox.geolocation import download_mmdb
+        from camoucore.fpgen_model import ensure_fpgen_model
+        from camoucore.geolocation import download_mmdb
         from camoufox.pkgman import CamoufoxFetcher
 
         owner = self

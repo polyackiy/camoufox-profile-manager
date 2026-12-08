@@ -6,6 +6,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Administrators can select a local Camoufox executable per profile and view its
+  build version. Transferring its path in a profile archive requires an explicit
+  choice on both export and import (#171).
+- Profiles can use native authenticated SOCKS5 on supported builds. The local
+  relay remains the default and handles unsupported builds (#170).
+
+### Changed
+
+- Source installations require Python 3.11 or later. The standard runtime uses
+  Camoufox 0.5.10b3, camoucore 0.6.3 and browser 159.0-beta.44.
+
 ## [0.7.1] - 2026-12-07
 
 This maintenance release fixes desktop profile creation and browser shutdown.

@@ -21,7 +21,7 @@ async def client(tmp_path, monkeypatch):
 
     dependencies.set_storage_manager(storage)
     dependencies.set_profile_manager(manager)
-    monkeypatch.setattr("camoufox_pm.core.browser_install.ensure_browser_ready", lambda: None)
+    monkeypatch.setattr("camoufox_pm.core.browser_install.ensure_browser_ready", lambda *_: None)
     from camoufox_pm.api.routes.recovery import set_backup_manager
     from camoufox_pm.core.backups import ProfileBackupManager
 

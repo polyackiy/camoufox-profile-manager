@@ -20,6 +20,8 @@ on:
       - 'src/camoufox_pm/core/proxy*.py'
       - 'src/camoufox_pm/core/socks_relay.py'
       - 'src/camoufox_pm/core/browser_session.py'
+      - 'src/camoufox_pm/core/renderer_probe.py'
+      - 'tests/unit/test_packaged_entry_point.py'
       - 'src/camoufox_pm/core/workflow*.py'
       - 'src/camoufox_pm/api/routes/workflows.py'
       - 'packaging/camoufox-pm.spec'
@@ -107,6 +109,7 @@ jobs:
       - name: Install bundled-UI automation browser
         run: uv run --no-sync playwright install chromium
       - name: Build normal unsigned application and installer
+        id: desktop_build
         run: uv run --no-sync python scripts/build_desktop.py --package
       - name: Exercise installed proxy protocols (Linux)
         if: runner.os == 'Linux'
@@ -116,6 +119,11 @@ jobs:
       - name: Exercise installed proxy protocols
         if: runner.os != 'Linux'
         run: uv run --no-sync python -m scripts.installed_proxy_acceptance --output installed-proxy.json
+      - name: Time a fresh packaged renderer probe on Intel macOS
+        if: ${{ !cancelled() && matrix.os == 'macos-15-intel' && steps.desktop_build.outcome == 'success' }}
+        env:
+          CPM_TEST_FROZEN_DESKTOP: dist/Camoufox Profile Manager.app/Contents/MacOS/camoufox-pm
+        run: uv run --no-sync pytest -q -s --no-network tests/unit/test_packaged_entry_point.py::test_time_real_frozen_renderer_probe
       - name: Upload sanitized acceptance report only
         if: always()
         uses: actions/upload-artifact@v7

@@ -217,6 +217,52 @@ class DesktopUI(unittest.TestCase):
         self.assertEqual(saved["browser_settings"]["browser_ui"], "camoufox")
         self.assertEqual(sum(path == "/system/browser/install" for _, path, _ in self.calls), 1)
 
+    def test_profile_custom_build_and_native_socks(self):
+        self.page.goto(self.origin)
+        self.page.get_by_role("button", name="New profile", exact=True).click()
+        self.page.get_by_label("Name", exact=True).fill("Local browser")
+        self.page.get_by_text("Advanced browser and fingerprint settings", exact=True).click()
+        self.page.get_by_label("Camoufox executable", exact=True).fill("/opt/camoufox/camoufox")
+        self.page.locator("#pf-proxy-type").select_option("socks5")
+        choice = self.page.get_by_label("SOCKS5 authentication", exact=True)
+        expect(choice).to_have_value("relay")
+        choice.select_option("native")
+        self.page.get_by_role("button", name="Create profile", exact=True).click()
+        expect(self.page.get_by_role("dialog")).not_to_be_visible()
+        saved = next(json.loads(body) for method, path, body in self.calls if method == "POST" and path == "/profiles")
+        self.assertEqual(saved["browser_settings"]["executable_path"], "/opt/camoufox/camoufox")
+        self.assertEqual(saved["browser_settings"]["proxy_auth"], "native")
+
+    def test_custom_build_archive_path_is_opt_in_each_time(self):
+        profile = {"id": "local", "name": "Local", "status": "active", "created_at": "2026-01-01",
+                   "browser_settings": {"os": "linux", "screen": "1920x1080",
+                                        "executable_path": "/opt/camoufox", "executable_version": "159.0"}}
+        self.profiles = [profile]
+        self.page.route("**/api/v1/profiles/local/export*", lambda route: route.fulfill(body="profile archive"))
+        self.page.route("**/api/v1/profiles/import*", lambda route: route.fulfill(json=profile))
+        self.page.goto(self.origin)
+        for include in (True, False):
+            self.page.get_by_role("button", name="Actions for Local").click()
+            self.page.get_by_role("menuitem", name="Export…").click()
+            choice = self.page.get_by_label("Include the local Camoufox executable path", exact=True)
+            expect(choice).not_to_be_checked()
+            if include:
+                choice.check()
+            with self.page.expect_request("**/profiles/local/export*") as download:
+                self.page.get_by_role("button", name="Export", exact=True).click()
+            self.assertEqual("include_executable_path=true" in download.value.url, include)
+
+            self.page.locator('input[accept=".zip"]').set_input_files({
+                "name": "profile.zip", "mimeType": "application/zip", "buffer": b"archive"
+            })
+            choice = self.page.get_by_label("Use the Camoufox executable path from this trusted archive", exact=True)
+            expect(choice).not_to_be_checked()
+            if include:
+                choice.check()
+            with self.page.expect_request("**/profiles/import*") as upload:
+                self.page.get_by_role("button", name="Import", exact=True).click()
+            self.assertEqual("include_executable_path=true" in upload.value.url, include)
+
     def test_returning_user_is_not_prompted(self):
         self.browser_state = {**self.browser_state, "installed": True, "state": "ready", "version": "135"}
         self.profiles = [{"id": "existing", "name": "Existing", "status": "active", "browser_settings": {"os": "windows", "screen": "1920x1080"}, "created_at": "2026-01-01T00:00:00Z", "row_version": 0}]
@@ -657,7 +703,7 @@ class DesktopUI(unittest.TestCase):
         expect(self.page.get_by_role("heading", name="代理库", exact=True)).to_be_visible()
         self.page.get_by_role("button", name="新建代理", exact=True).click()
         self.page.get_by_label("类型", exact=True).select_option("socks5")
-        expect(self.page.get_by_text("SOCKS5 认证由本地中继自动处理，无需安装扩展或手动设置浏览器。", exact=True)).to_be_visible()
+        expect(self.page.get_by_text("可在每个配置文件中选择 SOCKS5 身份验证方式。", exact=True)).to_be_visible()
         self.page.get_by_label("类型", exact=True).select_option("socks4")
         self.page.get_by_label("用户名", exact=True).fill("user")
         expect(self.page.get_by_text("不支持 SOCKS4 凭据。需要认证时请使用 SOCKS5、HTTP 或 HTTPS 代理。", exact=True)).to_be_visible()

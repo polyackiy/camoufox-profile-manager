@@ -13,6 +13,7 @@ from camoufox_pm.config import get_settings
 
 from . import fingerprint_store, profile_archive, proxy_check
 from .action_sync_controller import ActionController
+from .browser_install import custom_browser_version
 from .browser_session import BrowserLaunchError, BrowserSessionManager
 from .database import StaleWriteError, StorageManager
 from .extension_library import managed_default_exclusions, resolve_profile_addons
@@ -110,6 +111,9 @@ class ProfileManager:
                 merged.update(browser_settings)
                 profile.browser_settings = BrowserSettings(**merged)
 
+        if profile.browser_settings.executable_path is not None:
+            custom_browser_version(profile.browser_settings.executable_path)
+
         # Configure the proxy if provided
         if proxy_config:
             from .models import ProxyConfig
@@ -132,7 +136,10 @@ class ProfileManager:
             # The catalogue can be read without the browser, but pinning a device
             # cannot. Say so instead of quietly creating the profile and letting
             # its first launch generate a different machine than the one chosen.
-            if not fingerprint_store.can_resolve():
+            if (
+                profile.browser_settings.executable_path is None
+                and not fingerprint_store.can_resolve()
+            ):
                 raise ValueError(
                     "The Camoufox browser is required to pin a device preset. "
                     "Run 'camoufox fetch', then create the profile."
@@ -263,7 +270,14 @@ class ProfileManager:
                                 value["webrtc_mode"] = WebRTCMode(value["webrtc_mode"])
                             except ValueError:
                                 value["webrtc_mode"] = WebRTCMode.REPLACE
-                        value = BrowserSettings(**value)
+                        check_build = "executable_path" in value
+                        value = BrowserSettings(
+                            **{**profile.browser_settings.model_dump(), **value}
+                        )
+                    else:
+                        check_build = True
+                    if check_build and value.executable_path is not None:
+                        custom_browser_version(value.executable_path)
                 setattr(profile, key, value)
 
         # An answer from the proxy that was there says nothing about the one that
@@ -434,6 +448,8 @@ class ProfileManager:
         # Generate a new fingerprint if requested
         if regenerate_fingerprint:
             fingerprint = await self.fingerprint_generator.generate_fingerprint()
+            fingerprint.proxy_auth = new_profile.browser_settings.proxy_auth
+            fingerprint.executable_path = new_profile.browser_settings.executable_path
             new_profile.browser_settings = fingerprint
             # And drop the pinned machine, which the copy above brought along.
             # Without this the clone reported the same GPU, screen, core count
@@ -488,6 +504,8 @@ class ProfileManager:
 
         # Generate a new fingerprint
         new_fingerprint = await self.fingerprint_generator.generate_fingerprint()
+        new_fingerprint.proxy_auth = profile.browser_settings.proxy_auth
+        new_fingerprint.executable_path = profile.browser_settings.executable_path
         profile.browser_settings = new_fingerprint
         # Drop the pinned machine too, otherwise the profile would keep the old
         # hardware forever and only its high-level settings would change. The
@@ -839,7 +857,9 @@ class ProfileManager:
 
     # -- Portability --------------------------------------------------------
 
-    async def export_profile(self, profile_id: str, destination: Path) -> Path:
+    async def export_profile(
+        self, profile_id: str, destination: Path, *, include_executable_path: bool = False
+    ) -> Path:
         """Archive a closed profile while holding its cross-instance lease."""
         async with profile_operation(self, profile_id) as profile:
             await run_file_operation(
@@ -847,17 +867,24 @@ class ProfileManager:
                 profile,
                 profile_data_path(self, profile),
                 destination,
+                include_executable_path=include_executable_path,
             )
         await self.storage.log_usage(
             UsageStats(profile_id=profile_id, action="export_profile", details={})
         )
         return destination
 
-    async def import_profile(self, source: Path, name: str | None = None) -> Profile:
+    async def import_profile(
+        self, source: Path, name: str | None = None, *, include_executable_path: bool = False
+    ) -> Profile:
         """Create a profile from an archive, with a new id of its own."""
         record = profile_archive.read_archive(source)
 
+        if not include_executable_path and isinstance(record.get("browser_settings"), dict):
+            record["browser_settings"].pop("executable_path", None)
         profile = Profile(**{**record, "name": name or record.get("name") or "Imported profile"})
+        if profile.browser_settings.executable_path is not None:
+            custom_browser_version(profile.browser_settings.executable_path)
         # A fresh id and storage path: the archive may well be restored next to
         # the profile it came from.
         profile.id = generate_profile_id()
@@ -881,7 +908,12 @@ class ProfileManager:
         # from overwriting an existing directory before the DB sees the import.
         data_dir.mkdir(parents=True, exist_ok=False)
         try:
-            await run_file_operation(profile_archive.extract_data, source, data_dir)
+            await run_file_operation(
+                profile_archive.extract_data,
+                source,
+                data_dir,
+                include_executable_path=include_executable_path,
+            )
             await self.storage.save_profile(profile)
         except BaseException:
             shutil.rmtree(data_dir, ignore_errors=True)
@@ -944,9 +976,8 @@ class ProfileManager:
         another machine, and two of those answering "free" at once is the whole
         problem (see core/leases.py).
         """
-        from .browser_install import ensure_browser_ready
+        from .browser_install import ensure_browser_ready, managed_executable
 
-        ensure_browser_ready()
         acquired = await self.storage.acquire_lease(
             profile_id, self.lease_holder, get_settings().lease_ttl
         )
@@ -973,7 +1004,7 @@ class ProfileManager:
             if not profile:
                 raise ValueError(f"Profile with ID {profile_id} not found")
 
-            await guard_profile(self, profile_id, profile=profile)
+            synchronized = await guard_profile(self, profile_id, profile=profile)
 
             if self.browser_sessions.is_running(profile_id):
                 # Our own process, so the acquire above re-took our own lease
@@ -999,6 +1030,18 @@ class ProfileManager:
                 except ValueError:
                     logger.warning(f"Ignoring invalid window_size {window_size!r} (expected WxH)")
             options.update(overrides or {})
+            if synchronized:
+                if any(key in options for key in ("executable_path", "browser", "from_options")):
+                    raise BrowserLaunchError("Synchronized profiles require the managed browser")
+                ensure_browser_ready()
+                executable = managed_executable()
+                if executable is None:
+                    raise BrowserLaunchError("Synchronized profiles require the managed browser")
+                # The SDK also accepts a process-wide executable override. Supply
+                # the checked build explicitly so it is used for pins and launch.
+                options["executable_path"] = str(executable)
+            else:
+                ensure_browser_ready(options.get("executable_path"))
 
             if profile.extensions:
                 options["addons"] = await run_file_operation(
@@ -1057,6 +1100,8 @@ class ProfileManager:
             await proxy_check.prepare_proxy_geoip(profile.proxy, options)
             await proxy_check.fill_what_geoip_would_have(profile.proxy, options)
 
+            if profile.browser_settings.proxy_auth == "native":
+                options["proxy_auth"] = "native"
             if capture_launch is not None:
                 # The native capability goes only to the explicit browser
                 # launch. Keep it out of fingerprint generation and receipts.

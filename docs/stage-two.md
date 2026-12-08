@@ -27,7 +27,7 @@ identity. Fixtures and screenshots contain synthetic local data only.
 Offline tests cover validation, concurrent edits, cancellation, backup recovery,
 archive paths and imported-extension integrity. UI acceptance covers cookie
 transfer, templates, extensions, tags and saved views in English and Chinese.
-Regular CI runs the backend on Python 3.10–3.13, frontend checks and builds;
+Regular CI runs the backend on Python 3.11–3.13, frontend checks and builds;
 compatibility CI runs real browsers on Linux, Windows and macOS. Desktop builds
 cover Windows/Linux x86_64 and macOS Intel/Apple Silicon.
 

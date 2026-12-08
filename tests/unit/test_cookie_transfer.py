@@ -175,7 +175,7 @@ def test_bounds_and_netscape_overflow_are_safe():
 
 @pytest.fixture
 async def transfer(profile_manager, monkeypatch):
-    monkeypatch.setattr(ct, "ensure_browser_ready", lambda: None)
+    monkeypatch.setattr(ct, "ensure_browser_ready", lambda *_: None)
 
     async def stage(profile, directory, source, batch, mode):
         existing = []

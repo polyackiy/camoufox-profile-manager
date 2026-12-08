@@ -42,8 +42,10 @@ RecoveryStatus = Literal["unavailable", "pending", "closed", "unconfirmed"]
 class ActionSyncUnavailable(RuntimeError):
     """Fixed diagnostic for an unavailable prepared session."""
 
-    def __init__(self) -> None:
-        super().__init__("Could not prepare action synchronization for these browsers")
+    def __init__(
+        self, message: str = "Could not prepare action synchronization for these browsers"
+    ) -> None:
+        super().__init__(message)
 
 
 def _reviewed_origin(origin: str) -> str:
@@ -356,10 +358,7 @@ async def prepare_action_leader(
     Normal launches and public HTTP routes do not call this entry point. The
     eventual controller keeps preparation and Start in one owned service task.
     """
-    from camoufox.multiversion import get_active_path
-    from camoufox.pkgman import launch_path
-
-    from .browser_install import ensure_browser_ready
+    from .browser_install import ensure_browser_ready, managed_executable
 
     authority = await ActionSyncAuthority.authenticate(
         manager.storage, manager.lease_holder, principal, session_hash
@@ -376,11 +375,13 @@ async def prepare_action_leader(
         profile = await manager.get_profile(profile_id)
         if profile is None or manager.browser_sessions.is_live(profile_id):
             raise ActionSyncUnavailable()
+        executable = managed_executable()
+        selected = profile.browser_settings.executable_path
+        if selected is not None and Path(selected).resolve() != executable:
+            raise ActionSyncUnavailable("Action Sync capture requires the managed browser")
         ensure_browser_ready()
-        active = get_active_path()
-        if active is None:
+        if executable is None:
             raise ActionSyncUnavailable()
-        executable = Path(launch_path(active)).resolve(strict=True)
         temporary = resources.enter_context(tempfile.TemporaryDirectory(prefix="cpm-capture-"))
         root = Path(temporary).resolve() / "run"
         create_private_directory(root)

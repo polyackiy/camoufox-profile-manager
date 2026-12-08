@@ -228,6 +228,14 @@ def sync_mutation_guard(function):
                     raise SyncBlocked(
                         "Synchronized profile identity and activation path are immutable"
                     )
+                settings = updates.get("browser_settings")
+                path = (
+                    settings.get("executable_path")
+                    if isinstance(settings, dict)
+                    else getattr(settings, "executable_path", None)
+                )
+                if path is not None:
+                    raise SyncBlocked("Synchronized profiles require the managed browser")
             return await function(manager, profile_id, *args, **kwargs)
 
     return guarded

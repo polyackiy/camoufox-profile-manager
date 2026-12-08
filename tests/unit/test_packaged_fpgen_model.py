@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from camoufox import fpgen_model as model
+from camoucore import fpgen_model as model
 
 SPEC = Path(__file__).resolve().parents[2] / "packaging" / "camoufox-pm.spec"
 

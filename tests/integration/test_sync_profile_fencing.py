@@ -217,3 +217,42 @@ async def test_windows_admission_existing_create_race(profile_manager, monkeypat
     monkeypatch.setattr(sync_admission, "create_private_file", windows_existing)
     async with sync_admission.profile_admission(manager, profile.id):
         assert observed
+
+
+async def test_bound_profile_requires_the_managed_browser(synchronized, tmp_path, monkeypatch):
+    manager, profile, _ = synchronized
+    executable = tmp_path / "custom.exe"
+    executable.touch(mode=0o755)
+    (tmp_path / "application.ini").write_text("[App]\nVersion=158.0\n")
+    monkeypatch.setattr("camoufox.multiversion.get_active_path", lambda: None)
+    with pytest.raises(SyncBlocked, match="managed browser"):
+        await manager.update_profile(
+            profile.id, {"browser_settings": {"executable_path": str(executable)}}
+        )
+    assert (await manager.get_profile(profile.id)).browser_settings.executable_path is None
+
+
+@pytest.mark.parametrize("override", ["browser", "from_options", "executable_path", "environment"])
+async def test_bound_launch_selects_only_managed_browser(
+    synchronized, monkeypatch, tmp_path, override
+):
+    from types import SimpleNamespace
+
+    from camoufox_pm.core.browser_session import BrowserLaunchError
+
+    manager, profile, _ = synchronized
+    managed = tmp_path / "managed.exe"
+    managed.touch(mode=0o755)
+    monkeypatch.setattr("camoufox_pm.core.browser_install.managed_executable", lambda: managed)
+    monkeypatch.setattr("camoufox_pm.core.fingerprint_store.resolve", lambda *_: {})
+    monkeypatch.setattr(
+        manager.browser_sessions, "launch", AsyncMock(return_value=SimpleNamespace(process_id=123))
+    )
+    if override == "environment":
+        monkeypatch.setenv("CAMOUFOX_EXECUTABLE_PATH", "/alternate")
+        result = await manager.launch_browser(profile.id)
+        assert result["camoufox_options"]["options"]["executable_path"] == str(managed)
+    else:
+        value = {"executable_path": "/alternate"} if override == "from_options" else "/alternate"
+        with pytest.raises(BrowserLaunchError, match="managed browser"):
+            await manager.launch_browser(profile.id, **{override: value})

@@ -24,7 +24,11 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from camoufox_pm.core.archive_paths import portable_component
 from camoufox_pm.core.fingerprint_store import freeze
 from camoufox_pm.core.models import BrowserSettings, Profile, ProxyConfig
-from camoufox_pm.core.profile_archive import _PROFILE_LOCKS, _should_skip
+from camoufox_pm.core.profile_archive import (
+    _PROFILE_LOCKS,
+    _should_skip,
+    portable_compatibility_ini,
+)
 from camoufox_pm.core.profile_operations import (
     profile_data_path,
     profile_operation,
@@ -91,9 +95,16 @@ class PortableProfile(_Strict):
     @field_validator("browser_settings")
     @classmethod
     def settings_are_allowlisted(cls, value):
-        if set(value) - BrowserSettings.model_fields.keys():
+        if "executable_path" in value or set(value) - BrowserSettings.model_fields.keys():
             raise ValueError("Unknown browser setting")
-        return BrowserSettings.model_validate(value).model_dump(mode="json")
+        settings = BrowserSettings.model_validate(value).model_dump(
+            mode="json", exclude={"executable_path"}
+        )
+        if settings["proxy_auth"] == "relay":
+            # The original wire format already meant relay. Older peers reject
+            # unknown settings, so only a new transport choice needs a new key.
+            del settings["proxy_auth"]
+        return settings
 
     @field_validator("proxy")
     @classmethod
@@ -121,9 +132,12 @@ class PortableProfile(_Strict):
 
         return tuple(normalize_tags(list(value)))
 
-    def apply_fields(self) -> dict[str, Any]:
+    def apply_fields(self, local: Profile | None = None) -> dict[str, Any]:
         """Allowlist for mapped-profile update; local IDs/grants never originate here."""
-        return self.model_dump(mode="json")
+        fields = self.model_dump(mode="json")
+        if local is not None:
+            fields["browser_settings"]["executable_path"] = local.browser_settings.executable_path
+        return fields
 
 
 class FileEntry(_Strict):
@@ -221,7 +235,9 @@ def _metadata(profile: Profile, compatibility: Compatibility, files) -> Snapshot
             name=profile.name,
             tags=tuple(profile.tags),
             notes=profile.notes,
-            browser_settings=profile.browser_settings.model_dump(mode="json"),
+            browser_settings=profile.browser_settings.model_dump(
+                mode="json", exclude={"executable_path"}
+            ),
             proxy=profile.proxy.model_dump(mode="json") if profile.proxy else None,
             fingerprint=profile.fingerprint,
         ),
@@ -322,7 +338,12 @@ def _build_snapshot(
                     size = 0
                     with _regular_open(path) as source, archive.open("data/" + name, "w") as target:
                         before = os.fstat(source.fileno())
-                        while chunk := source.read(CHUNK):
+                        chunks = (
+                            (portable_compatibility_ini(source),)
+                            if name == "compatibility.ini"
+                            else iter(lambda: source.read(CHUNK), b"")
+                        )
+                        for chunk in chunks:
                             size += len(chunk)
                             written += len(chunk)
                             if written > MAX_BYTES:
@@ -334,7 +355,7 @@ def _build_snapshot(
                             after.st_size,
                             after.st_mtime_ns,
                             after.st_ctime_ns,
-                        ) or size != after.st_size:
+                        ) or source.tell() != after.st_size:
                             raise SnapshotError("Profile changed during capture")
                     captured[path] = (
                         after.st_ino,

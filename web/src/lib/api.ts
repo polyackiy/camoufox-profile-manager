@@ -13,6 +13,9 @@ export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? ''
 const API_PREFIX = '/api/v1'
 
 export interface BrowserSettings {
+  executable_path?: string | null
+  executable_version?: string | null
+  proxy_auth?: 'relay' | 'native'
   browser_ui?: 'desktop' | 'camoufox'
   os: string
   screen: string
@@ -448,8 +451,9 @@ export const profilesAPI = {
     return response.blob()
   },
 
-  async exportArchive(id: string): Promise<Blob> {
-    const response = await fetch(`${API_BASE_URL}${API_PREFIX}/profiles/${id}/export`, {
+  async exportArchive(id: string, includeExecutablePath = false): Promise<Blob> {
+    const query = includeExecutablePath ? '?include_executable_path=true' : ''
+    const response = await fetch(`${API_BASE_URL}${API_PREFIX}/profiles/${id}/export${query}`, {
       headers: authHeaders(),
     })
     if (!response.ok) {
@@ -460,11 +464,12 @@ export const profilesAPI = {
     return response.blob()
   },
 
-  async importArchive(file: File): Promise<Profile> {
+  async importArchive(file: File, includeExecutablePath = false): Promise<Profile> {
+    const query = includeExecutablePath ? '?include_executable_path=true' : ''
     const body = new FormData()
     body.append('file', file)
     // No Content-Type: the browser has to set the multipart boundary itself.
-    const response = await fetch(`${API_BASE_URL}${API_PREFIX}/profiles/import`, {
+    const response = await fetch(`${API_BASE_URL}${API_PREFIX}/profiles/import${query}`, {
       method: 'POST',
       headers: authHeaders(),
       body,

@@ -196,6 +196,13 @@ class SyncRuntime:
                 verify_private_path(preflight)
                 shutil.rmtree(preflight)
 
+    async def _profile_compatibility(self, profile):
+        if profile.browser_settings.executable_path is not None:
+            raise EngineError(
+                "Synchronized profiles require the managed browser; clear the custom executable path first"
+            )
+        return await run_file_operation(self.compatibility)
+
     def _capture(self, profile, directory, compatibility, *, lifecycle=None):
         if lifecycle is None and self.service.control.get("lifecycle/" + profile.id) is not None:
             lifecycle = "active"
@@ -245,9 +252,10 @@ class SyncRuntime:
             engine.publish, local_id, manifest, payload["signature"], path
         )
 
-    async def _lifecycle_snapshot(self, engine, keys, local_id, directory):
+    async def _lifecycle_snapshot(self, engine, keys, profile, directory):
         from .snapshots import validate_snapshot
 
+        local_id = profile.id
         selected = await run_file_operation(engine.reconcile, local_id)
         if selected.pending:
             raise EngineError("Resolve the pending transfer before changing lifecycle")
@@ -259,7 +267,7 @@ class SyncRuntime:
             directory / "snapshot.zip",
             require_checkout=False,
         )
-        compatibility = await run_file_operation(self.compatibility)
+        compatibility = await self._profile_compatibility(profile)
         metadata = await run_file_operation(
             validate_snapshot, directory / "snapshot.zip", directory / "preflight", compatibility
         )
@@ -350,7 +358,7 @@ class SyncRuntime:
                     if target is not None and state.checkpoint.revision_id != target:
                         state = await self._publish_lifecycle_record(engine, local_id, job.payload)
                     if target is None:
-                        compatibility = await run_file_operation(self.compatibility)
+                        compatibility = await self._profile_compatibility(profile)
                         directory = self._job_directory(local_id)
                         await run_file_operation(
                             self._capture, profile, directory, compatibility, lifecycle="trashed"
@@ -404,7 +412,7 @@ class SyncRuntime:
                 ) as profile:
                     directory = self._job_directory(local_id)
                     state, metadata, _ = await self._lifecycle_snapshot(
-                        engine, keys, local_id, directory
+                        engine, keys, profile, directory
                     )
                     if (
                         metadata.lifecycle != "trashed"
@@ -434,7 +442,7 @@ class SyncRuntime:
     async def _restore_publish(self, engine, keys, user_id, profile, source_revision):
         directory = self._job_directory(profile.id)
         try:
-            compatibility = await run_file_operation(self.compatibility)
+            compatibility = await self._profile_compatibility(profile)
             await run_file_operation(
                 self._capture, profile, directory, compatibility, lifecycle="active"
             )
@@ -538,7 +546,7 @@ class SyncRuntime:
                         state = await run_file_operation(engine.claim, local_id)
                     directory = self._job_directory(local_id)
                     state, metadata, compatibility = await self._lifecycle_snapshot(
-                        engine, keys, local_id, directory
+                        engine, keys, profile, directory
                     )
                     if metadata.lifecycle != "trashed":
                         raise EngineError("The latest authenticated revision is not deleted")
@@ -551,7 +559,7 @@ class SyncRuntime:
                     )
                     # Rebuild only already authenticated staging with active format2 metadata.
                     values = profile.model_dump(mode="json")
-                    values.update(metadata.profile.apply_fields())
+                    values.update(metadata.profile.apply_fields(profile))
                     restored = type(profile).model_validate(values)
                     active_archive = directory / "restored.zip"
                     await run_file_operation(
@@ -602,6 +610,7 @@ class SyncRuntime:
                     self.manager, local_id, sync_operation=True
                 ) as profile:
                     await self._authorize(user_id)
+                    compatibility = await self._profile_compatibility(profile)
                     job_key = "runtime/initial/" + local_id
                     job = self.service.control.get(job_key)
                     existing = self.service.control.get("profile/" + local_id)
@@ -611,7 +620,6 @@ class SyncRuntime:
                         self.service.control.create(job_key, {"phase": "initializing"})
                     elif job.payload.get("phase") not in {"initializing", "complete"}:
                         raise EngineError("Invalid initialization state")
-                    compatibility = await run_file_operation(self.compatibility)
                     directory = self._job_directory(local_id)
                     await run_file_operation(self._capture, profile, directory, compatibility)
                     await self._authorize(user_id)
@@ -699,9 +707,9 @@ class SyncRuntime:
                         return self._finish_release(
                             local_id, await run_file_operation(engine.release, local_id)
                         )
+                    compatibility = await self._profile_compatibility(profile)
                     if not state.handoff:
                         engine.begin_handoff(local_id)
-                    compatibility = await run_file_operation(self.compatibility)
                     directory = self._job_directory(local_id)
                     await run_file_operation(self._capture, profile, directory, compatibility)
                     manifest, signature = await run_file_operation(
@@ -848,7 +856,7 @@ class SyncRuntime:
                         raise EngineError(
                             "Ask the source device to publish a new snapshot after pairing"
                         )
-                    compatibility = await run_file_operation(self.compatibility)
+                    compatibility = await self._profile_compatibility(profile)
                     directory = self._job_directory(local_id)
                     revision = await run_file_operation(
                         transfer.download,
@@ -901,7 +909,7 @@ class SyncRuntime:
                         profile = await self.manager.storage.get_profile(local_id)
                     expected_version = profile.row_version
                 await self._authorize(user_id)
-                compatibility = await run_file_operation(self.compatibility)
+                compatibility = await self._profile_compatibility(profile)
                 await apply_snapshot(
                     self.manager,
                     local_id,
@@ -1228,7 +1236,7 @@ class SyncRuntime:
                         or state.checkpoint.owner_id != owner.payload["root"]["owner_id"]
                     ):
                         raise EngineError("Source profile owner does not match")
-                    compatibility = await run_file_operation(self.compatibility)
+                    compatibility = await self._profile_compatibility(source)
                     directory = self._job_directory(local_id)
                     await run_file_operation(self._capture, source, directory, compatibility)
                     target = self.manager.profiles_dir.resolve() / ("recovered-" + str(uuid4()))

@@ -1,7 +1,6 @@
 """Durable receipts, bounded execution and explicit replay for managed browsers."""
 
 import asyncio
-import sys
 from collections import deque
 from contextlib import nullcontext
 from datetime import datetime
@@ -19,14 +18,6 @@ from .sync_admission import profile_admission
 from .sync_guard import guard_profile
 from .workflow_models import WorkflowDefinition, WorkflowStart, planned_after
 from .workflow_store import WorkflowConflict, WorkflowStore
-
-if sys.version_info >= (3, 11):
-    from asyncio import timeout as launch_deadline
-else:
-    # The upstream timeout context was backported for Python 3.10. Unlike
-    # wait_for on 3.10/3.11 it does not move work into a second task, which would
-    # correctly fail the task-bound profile admission check.
-    from async_timeout import timeout as launch_deadline
 
 
 class WorkflowDenied(ValueError):
@@ -383,7 +374,7 @@ class WorkflowEngine:
                     current["state"] = "running"
                     self.store.save_run(job)
                     if step.action == "launch":
-                        async with launch_deadline(self.launch_timeout):
+                        async with asyncio.timeout(self.launch_timeout):
                             # Give desktop Firefox an explicit neutral tab. No
                             # destination/authentication challenge belongs in
                             # startup, before Playwright's handlers are ready.
@@ -395,6 +386,7 @@ class WorkflowEngine:
                                 ignore_default_args=["about:blank"],
                             )
                         if launched["status"] != "launched":
+                            row["conflict_reason"] = "launch_not_owned"
                             raise WorkflowConflict()
                         owned = self.profiles.browser_sessions.active_sessions[profile_id]
                     else:
@@ -405,6 +397,7 @@ class WorkflowEngine:
                             is not owned
                             or owned is None
                         ):
+                            row["conflict_reason"] = "session_changed"
                             raise WorkflowConflict()
                         if step.action == "navigate":
                             using_startup_tab = False
@@ -424,17 +417,26 @@ class WorkflowEngine:
                             assert page is not None
                             if not await self.authorized(owner, profile_id, session_hash):
                                 raise WorkflowDenied()
-                            if self.profiles.browser_sessions.active_sessions.get(
-                                profile_id
-                            ) is not owned or (
-                                using_startup_tab and (page.is_closed() or page.url != startup_url)
+                            if (
+                                self.profiles.browser_sessions.active_sessions.get(profile_id)
+                                is not owned
                             ):
+                                row["conflict_reason"] = "session_changed"
+                                raise WorkflowConflict()
+                            if using_startup_tab and (page.is_closed() or page.url != startup_url):
+                                row["conflict_reason"] = "startup_tab_changed"
                                 raise WorkflowConflict()
                             response = await asyncio.wait_for(
                                 page.goto(step.url, wait_until="domcontentloaded", timeout=45000),
                                 50,
                             )
                             if response is not None and response.status >= 400:
+                                if response.status == 407:
+                                    row["conflict_reason"] = "http_407"
+                                elif response.status < 500:
+                                    row["conflict_reason"] = "http_client_error"
+                                else:
+                                    row["conflict_reason"] = "http_server_error"
                                 raise WorkflowConflict()
                         elif step.action == "wait":
                             try:

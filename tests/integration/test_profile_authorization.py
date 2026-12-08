@@ -281,7 +281,7 @@ async def test_archive_temp_file_is_removed_if_export_revoked_during_generation(
     await storage.set_profile_grant("member", own.id, can_export=True)
     paths = []
 
-    async def export(profile_id, destination):
+    async def export(profile_id, destination, **kwargs):
         paths.append(destination)
         destination.write_bytes(b"private archive bytes")
         await storage.set_profile_grant("member", own.id, can_export=False)

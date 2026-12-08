@@ -31,6 +31,8 @@ interface FormState {
   status: string
   notes: string
   os: string
+  executablePath: string
+  proxyAuth: 'relay' | 'native'
   browserUi: 'desktop' | 'camoufox'
   timezone: string
   languages: string
@@ -55,6 +57,8 @@ const EMPTY: FormState = {
   status: 'active',
   notes: '',
   os: 'windows',
+  executablePath: '',
+  proxyAuth: 'relay',
   browserUi: 'desktop',
   timezone: '',
   languages: '',
@@ -85,6 +89,8 @@ function fromProfile(profile: Profile): FormState {
     status: profile.status,
     notes: profile.notes ?? '',
     os: bs.os ?? 'windows',
+    executablePath: bs.executable_path ?? '',
+    proxyAuth: bs.proxy_auth ?? 'relay',
     browserUi: bs.browser_ui ?? 'desktop',
     timezone: bs.timezone ?? '',
     languages: (bs.languages ?? []).join(', '),
@@ -230,6 +236,11 @@ export function ProfileForm({ open, profile, groups, onClose, onSaved }: Props) 
     ]
     for (const [key, value] of optional) {
       if (value !== null || isEdit) settings[key] = value
+    }
+    if (canManageAccess) {
+      const path = form.executablePath.trim()
+      if (path !== (profile?.browser_settings.executable_path ?? '')) settings.executable_path = path || null
+      if (form.proxyAuth !== (profile?.browser_settings.proxy_auth ?? 'relay')) settings.proxy_auth = form.proxyAuth
     }
     return settings
   }
@@ -639,7 +650,17 @@ export function ProfileForm({ open, profile, groups, onClose, onSaved }: Props) 
 
           {authenticationError && <p role="alert" className="col-span-2 text-danger">{t(authenticationError)}</p>}
 
-          {form.proxyType === 'socks5' && <p className="col-span-2 text-ink-dim">{t('SOCKS5 authentication is handled automatically by a local relay. No extension or manual browser setup is needed.')}</p>}
+          {form.proxyType === 'socks5' && (
+            <div className="col-span-2">
+              <label className="field-label" htmlFor="pf-proxy-auth">{t('SOCKS5 authentication')}</label>
+              <select id="pf-proxy-auth" className="field" value={form.proxyAuth} aria-describedby="pf-proxy-auth-help"
+                onChange={(event) => set('proxyAuth', event.target.value as FormState['proxyAuth'])}>
+                <option value="relay">{t('Local relay (default)')}</option>
+                <option value="native">{t('Native browser authentication')}</option>
+              </select>
+              <p id="pf-proxy-auth-help" className="mt-1 text-ink-dim">{t('Native mode uses the local relay when the browser build lacks verified SOCKS5 authentication support.')}</p>
+            </div>
+          )}
 
           <div className="col-span-2">
             <button
@@ -663,6 +684,18 @@ export function ProfileForm({ open, profile, groups, onClose, onSaved }: Props) 
           <summary className="cursor-pointer font-medium">{t('Advanced browser and fingerprint settings')}</summary>
           <p className="mb-4 mt-1 text-ink-dim">{t('Defaults are ready to use. Change these only when a profile needs a specific setup.')}</p>
           <div className="flex flex-col gap-5">
+          {canManageAccess && (
+            <div>
+              <label className="field-label" htmlFor="pf-executable">{t('Camoufox executable')}</label>
+              <input id="pf-executable" className="field font-mono" value={form.executablePath}
+                onChange={(event) => set('executablePath', event.target.value)} autoComplete="off" spellCheck={false}
+                aria-describedby="pf-executable-help" />
+              <p id="pf-executable-help" className="mt-1 text-ink-dim">{t('Enter an absolute path on the manager host, or leave blank for the managed browser.')}</p>
+            </div>
+          )}
+          {profile?.browser_settings.executable_version && form.executablePath.trim() === (profile.browser_settings.executable_path ?? '') && (
+            <p>{t('Custom build version: {version}', { version: profile.browser_settings.executable_version })}</p>
+          )}
           <div>
             <label className="field-label" htmlFor="pf-browser-ui">{t('Browser interface')}</label>
             <select id="pf-browser-ui" className="field" value={form.browserUi} onChange={(event) => set('browserUi', event.target.value as FormState['browserUi'])}>

@@ -210,6 +210,7 @@ class ProxyFixture:
                 )
                 await writer.drain()
                 self.events.append(("rejected", self.protocol))
+                self.events.append(("challenge", line))
                 return
             self.events.append(("request", line))
             if line.startswith(b"CONNECT "):

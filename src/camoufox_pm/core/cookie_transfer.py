@@ -469,7 +469,7 @@ async def _stage_store(
     from .browser_session import BrowserSession, _browser_launch_options, _resolve_process_id
 
     options = _browser_launch_options(options)
-    camoufox = AsyncCamoufox(**options)
+    camoufox = AsyncCamoufox(telemetry=False, **options)
     session = BrowserSession(profile.id, camoufox)
     try:
         opened = await camoufox.start()
@@ -555,11 +555,11 @@ class CookieTransfer:
             raise CookieTransferError("Select merge or replace cookie import behavior")
         if mode == "replace" and not confirm_replace:
             raise CookieTransferError("Confirm replacement before importing cookies")
-        ensure_browser_ready()
         holder = make_lease_holder()
         async with profile_operation(self.manager, profile_id, holder=holder) as profile:
             if profile.row_version != row_version:
                 raise StaleWriteError(profile_id, row_version)
+            ensure_browser_ready(profile.browser_settings.executable_path)
             backup = None
             if mode == "replace":
                 try:
@@ -593,10 +593,10 @@ class CookieTransfer:
             }
 
     async def export_cookies(self, profile_id: str, format: CookieFormat, row_version: int) -> str:
-        ensure_browser_ready()
         async with profile_operation(self.manager, profile_id) as profile:
             if profile.row_version != row_version:
                 raise StaleWriteError(profile_id, row_version)
+            ensure_browser_ready(profile.browser_settings.executable_path)
             source = profile_data_path(self.manager, profile) / "cookies.sqlite"
             with tempfile.TemporaryDirectory(
                 prefix=".cookie-export-", dir=self.manager.profiles_dir

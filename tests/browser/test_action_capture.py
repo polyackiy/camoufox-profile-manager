@@ -61,6 +61,11 @@ async def test_native_capture_routes_only_selected_trusted_input(local_sites, hu
         )
         viewport = {"width": 900, "height": 700}
         options.update(headless=True, viewport=viewport, humanize=humanize)
+        # Camoufox 159 dispatches wheel notches in lines for both input engines.
+        # Let Gecko expose this trusted event in the units under test.
+        options.setdefault("firefox_user_prefs", {})[
+            "dom.event.wheel-deltaMode-lines.always-disabled"
+        ] = mode == 0
         async with (
             AsyncCamoufox(**{**options, **prepared}) as leader,
             AsyncCamoufox(**{**options, "user_data_dir": str(root / "follower")}) as follower,

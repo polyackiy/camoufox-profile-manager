@@ -2,7 +2,7 @@
 
 from dataclasses import asdict
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
@@ -184,7 +184,22 @@ class ProfileResponse(BaseModel):
         """Build the API view of a profile."""
         from camoufox_pm.api.access import is_admin, profile_permissions
         from camoufox_pm.core import fingerprint_store
+        from camoufox_pm.core.browser_install import custom_browser_version
 
+        browser_settings = profile.browser_settings.model_dump()
+        selected_major: int | None | Literal["managed"] = "managed"
+        path = profile.browser_settings.executable_path
+        if not is_admin():
+            browser_settings.pop("executable_path", None)
+        if path is not None:
+            try:
+                version = custom_browser_version(path)
+                browser_settings["executable_version"] = version
+                selected_major = int(version.split(".", 1)[0])
+            except ValueError:
+                # The build may have moved. Keep the profile readable for repair.
+                browser_settings["executable_version"] = None
+                selected_major = None
         proxy_config = profile.proxy.model_dump() if profile.proxy else None
         if not is_admin() and proxy_config:
             proxy_config = {
@@ -202,9 +217,7 @@ class ProfileResponse(BaseModel):
             group=profile.group,
             tags=profile.tags,
             status=profile.status,
-            browser_settings=(
-                profile.browser_settings.model_dump() if profile.browser_settings else {}
-            ),
+            browser_settings=browser_settings,
             proxy_config=proxy_config,
             storage_path=profile.storage_path if is_admin() else None,
             notes=profile.notes,
@@ -215,6 +228,7 @@ class ProfileResponse(BaseModel):
             fingerprint=fingerprint_store.summarize(
                 profile.fingerprint,
                 profile.browser_settings.os if profile.browser_settings else None,
+                selected_major=selected_major,
             ),
             proxy_check=(
                 profile.proxy_check
