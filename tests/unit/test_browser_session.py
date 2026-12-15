@@ -2,11 +2,13 @@
 
 import asyncio
 import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import psutil
 import pytest
 
+from camoufox_pm.core import browser_downloads
 from camoufox_pm.core import browser_session as bs
 from camoufox_pm.core.browser_session import (
     BrowserLaunchError,
@@ -178,6 +180,51 @@ async def test_without_camoufox_installed_the_error_says_how_to_install_it(monke
         BrowserLaunchError, match="Reinstall Camoufox Profile Manager with its dependencies"
     ):
         await mgr.launch("p1", {})
+
+
+class FakeDownload:
+    def __init__(self, name: str):
+        self.suggested_filename = name
+
+    async def save_as(self, path) -> None:
+        Path(path).write_bytes(b"payload")
+
+
+@pytest.mark.asyncio
+async def test_a_launched_profile_saves_its_downloads(installed, monkeypatch, tmp_path):
+    """Playwright kept profile downloads as temporary artifacts and deleted them
+    when the browser closed, so users never got the file."""
+    monkeypatch.setattr(browser_downloads, "default_downloads_dir", lambda: tmp_path)
+    browser = FakeBrowser()
+    installed(FakeCamoufox(browser))
+    mgr = BrowserSessionManager()
+
+    session = await mgr.launch("p1", {})
+    page = FakeBrowser()
+    for handler in browser.handlers["page"]:
+        handler(page)
+    for handler in page.handlers["download"]:
+        handler(FakeDownload("report.pdf"))
+    assert session.downloads is not None
+    while session.downloads._tasks:
+        await asyncio.gather(*list(session.downloads._tasks))
+
+    assert (tmp_path / "report.pdf").read_bytes() == b"payload"
+
+
+@pytest.mark.asyncio
+async def test_terminating_a_session_drains_its_downloads():
+    closed = []
+
+    class Saver:
+        async def aclose(self) -> None:
+            closed.append(True)
+
+    session = BrowserSession("p1", camoufox=None, process_id=None)
+    session.downloads = Saver()  # type: ignore[assignment]
+    await session.terminate()
+
+    assert closed == [True]
 
 
 @pytest.mark.asyncio

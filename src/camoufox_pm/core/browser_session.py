@@ -30,6 +30,7 @@ from loguru import logger
 
 from ..config import get_settings
 from .action_sync import ActionRun, ActionSync, CaptureInput
+from .browser_downloads import DownloadSaver
 from .renderer_probe import configure_renderer_probe
 from .socks_relay import SocksRelay
 
@@ -391,6 +392,7 @@ class BrowserSession:
         self._termination_task: asyncio.Task[None] | None = None
         self.context: Any = None
         self.action_capture: CaptureInput | None = None
+        self.downloads: DownloadSaver | None = None
 
     async def terminate(self) -> None:
         """Drain one strongly owned teardown, including after caller cancellation."""
@@ -426,6 +428,16 @@ class BrowserSession:
             except Exception as exc:
                 sdk_close_failed = True
                 logger.warning(f"Browser context close failed: {type(exc).__name__}")
+
+        if self.downloads is not None:
+            # After the context closes: unfinished downloads are discarded, as
+            # in any browser, rather than holding the close open.
+            try:
+                await self.downloads.aclose()
+            except asyncio.CancelledError:
+                cancelled = True
+            except Exception as exc:
+                logger.warning(f"Download cleanup failed: {type(exc).__name__}")
 
         # Blocking process waits must not freeze API/event-loop admission. The
         # strongly owned task drains this worker even after caller cancellation.
@@ -652,6 +664,15 @@ class BrowserSessionManager:
             # Expose the ready Playwright context; automation never reaches into
             # AsyncCamoufox internals or passes destination URLs at startup.
             session.context = browser
+            # Without a handler Playwright keeps downloads as temporary
+            # artifacts and deletes them when the context closes.
+            downloads = DownloadSaver()
+            try:
+                downloads.attach(browser)
+            except Exception as exc:  # noqa: BLE001 - saving downloads must not block a launch
+                logger.warning(f"Download saving unavailable: {type(exc).__name__}")
+            else:
+                session.downloads = downloads
             if capture_launch is not None:
                 session.action_capture = capture_launch.channel
             session.on_exit = on_exit

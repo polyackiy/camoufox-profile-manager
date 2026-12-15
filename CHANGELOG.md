@@ -19,6 +19,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Source installations require Python 3.11 or later. The standard runtime uses
   Camoufox 0.5.10b3, camoucore 0.6.3 and browser 159.0-beta.44.
 
+### Fixed
+
+- Save files downloaded in a launched profile to the system Downloads folder
+  under the name the site suggests. They were previously kept only as temporary
+  Playwright artifacts and deleted when the browser closed.
+
 ## [0.7.1] - 2026-12-07
 
 This maintenance release fixes desktop profile creation and browser shutdown.
