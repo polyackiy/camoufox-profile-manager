@@ -8,6 +8,7 @@ import stat
 import sys
 import threading
 import time
+from ipaddress import ip_address
 from pathlib import Path
 
 import uvicorn
@@ -117,6 +118,7 @@ def run_desktop(
             get_settings.cache_clear()
             from camoufox_pm.main import app
 
+            app.state.local_desktop = ip_address(listener.getsockname()[0]).is_loopback
             server = uvicorn.Server(
                 uvicorn.Config(app, host=host, port=actual_port, log_level="info")
             )

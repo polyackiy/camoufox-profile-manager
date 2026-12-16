@@ -11,7 +11,6 @@ import asyncio
 import os
 import re
 import sys
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -22,10 +21,10 @@ _MAX_EXTENSION_LENGTH = 20
 _MAX_COLLISIONS = 10_000
 _FALLBACK_NAME = "download"
 _UNSAFE_CHARACTERS = re.compile(r'[\x00-\x1f\x7f<>:"/\\|?*]')
+_XDG_DOWNLOAD_LINE = re.compile(r'\s*XDG_DOWNLOAD_DIR\s*=\s*"((?:[^"\\]|\\.)*)"\s*(?:#.*)?')
 _RESERVED_NAMES = frozenset(
-    {"CON", "PRN", "AUX", "NUL"}
-    | {f"COM{index}" for index in range(1, 10)}
-    | {f"LPT{index}" for index in range(1, 10)}
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+    | {f"{prefix}{digit}" for prefix in ("COM", "LPT") for digit in "123456789¹²³"}
 )
 
 
@@ -52,9 +51,10 @@ def _windows_downloads_dir() -> Path | None:
         (ctypes.c_ubyte * 8)(0x91, 0x64, 0x39, 0xC4, 0x92, 0x5E, 0x46, 0x7B),
     )
     path = ctypes.c_wchar_p()
+    dont_verify = 0x4000  # KF_FLAG_DONT_VERIFY, including a folder not yet created
     try:
         result = ctypes.windll.shell32.SHGetKnownFolderPath(
-            ctypes.byref(folder_id), 0, None, ctypes.byref(path)
+            ctypes.byref(folder_id), dont_verify, None, ctypes.byref(path)
         )
     except OSError:
         return None
@@ -66,17 +66,51 @@ def _windows_downloads_dir() -> Path | None:
         ctypes.windll.ole32.CoTaskMemFree(path)
 
 
-def default_downloads_dir() -> Path:
-    """Return the user's Downloads folder for this operating system."""
+def _linux_downloads_dir(home: Path) -> Path | None:
+    override = os.environ.get("XDG_DOWNLOAD_DIR")
+    if override:
+        try:
+            directory = Path(override).expanduser()
+        except RuntimeError:
+            pass
+        else:
+            if directory.is_absolute():
+                return directory
+
+    config_dir = Path(os.environ.get("XDG_CONFIG_HOME", ""))
+    if not config_dir.is_absolute():
+        config_dir = home / ".config"
+    try:
+        lines = (config_dir / "user-dirs.dirs").read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return home / "Downloads"
+
+    for line in lines:
+        entry = _XDG_DOWNLOAD_LINE.fullmatch(line)
+        if entry is None:
+            continue
+        raw_path = entry[1]
+        # This is a data file. Unescape quoted paths without executing shell code.
+        value = re.sub(r'\\(["\\$`])', r"\1", raw_path)
+        if raw_path == "$HOME" or raw_path.startswith("$HOME/"):
+            value = str(home) + value.removeprefix("$HOME")
+        directory = Path(value)
+        if directory.is_absolute():
+            # XDG points disabled special folders to the user's home directory.
+            return None if directory == home else directory
+    return home / "Downloads"
+
+
+def default_downloads_dir() -> Path | None:
+    """Resolve the system Downloads folder unless the user has disabled it."""
     if sys.platform == "win32":
         folder = _windows_downloads_dir()
         if folder is not None:
             return folder
-    else:
-        configured = os.environ.get("XDG_DOWNLOAD_DIR")
-        if configured:
-            return Path(configured).expanduser()
-    return Path.home() / "Downloads"
+    home = Path.home()
+    if sys.platform.startswith("linux"):
+        return _linux_downloads_dir(home)
+    return home / "Downloads"
 
 
 def safe_download_name(name: str) -> str:
@@ -90,7 +124,7 @@ def safe_download_name(name: str) -> str:
     base = _UNSAFE_CHARACTERS.sub("_", base).strip().rstrip(". ")
     if not base:
         return _FALLBACK_NAME
-    if base.split(".", 1)[0].upper() in _RESERVED_NAMES:
+    if base.split(".", 1)[0].rstrip().upper() in _RESERVED_NAMES:
         base = f"_{base}"
     if len(base) > MAX_NAME_LENGTH:
         stem, extension = os.path.splitext(base)
@@ -129,9 +163,8 @@ def _discard(path: Path | None) -> None:
 class DownloadSaver:
     """Save every download from a browser context into the Downloads folder."""
 
-    def __init__(self, directory_factory: Callable[[], Path] | None = None) -> None:
-        # Resolved per download, so a relocated Downloads folder is honoured.
-        self._directory_factory = directory_factory
+    def __init__(self, directory: Path | None = None) -> None:
+        self._directory = directory
         # The loop keeps only weak references to tasks; hold them until done.
         self._tasks: set[asyncio.Task[None]] = set()
         self._closed = False
@@ -156,8 +189,10 @@ class DownloadSaver:
         name = safe_download_name(str(getattr(download, "suggested_filename", "") or ""))
         target: Path | None = None
         try:
-            factory = self._directory_factory or default_downloads_dir
-            directory = factory()
+            # Resolve the desktop folder per download so relocation takes effect.
+            directory = self._directory or default_downloads_dir()
+            if directory is None:
+                return
             directory.mkdir(parents=True, exist_ok=True)
             target = reserve_download_path(directory, name)
             await download.save_as(target)

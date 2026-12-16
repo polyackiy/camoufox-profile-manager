@@ -462,8 +462,17 @@ class BrowserSession:
 class BrowserSessionManager:
     """Track and control the browsers currently running."""
 
-    def __init__(self, storage: "StorageManager | None" = None, holder: str | None = None) -> None:
+    def __init__(
+        self,
+        storage: "StorageManager | None" = None,
+        holder: str | None = None,
+        *,
+        downloads_dir: Path | None = None,
+        desktop_downloads: bool = False,
+    ) -> None:
         self.active_sessions: dict[str, BrowserSession] = {}
+        self._downloads_dir = downloads_dir
+        self._desktop_downloads = desktop_downloads
         # Profile id -> how many launches are currently inside camoufox.start().
         # A count rather than a set, because two concurrent launches of one
         # profile both mark it and the first to leave would otherwise clear the
@@ -664,15 +673,14 @@ class BrowserSessionManager:
             # Expose the ready Playwright context; automation never reaches into
             # AsyncCamoufox internals or passes destination URLs at startup.
             session.context = browser
-            # Without a handler Playwright keeps downloads as temporary
-            # artifacts and deletes them when the context closes.
-            downloads = DownloadSaver()
-            try:
-                downloads.attach(browser)
-            except Exception as exc:  # noqa: BLE001 - saving downloads must not block a launch
-                logger.warning(f"Download saving unavailable: {type(exc).__name__}")
-            else:
-                session.downloads = downloads
+            if self._downloads_dir is not None or (
+                self._desktop_downloads and not options.get("headless")
+            ):
+                session.downloads = DownloadSaver(self._downloads_dir)
+                try:
+                    session.downloads.attach(browser)
+                except Exception as exc:  # noqa: BLE001 - saving downloads must not block a launch
+                    logger.warning(f"Download saving unavailable: {type(exc).__name__}")
             if capture_launch is not None:
                 session.action_capture = capture_launch.channel
             session.on_exit = on_exit

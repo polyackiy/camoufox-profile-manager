@@ -190,26 +190,46 @@ class FakeDownload:
         Path(path).write_bytes(b"payload")
 
 
+@pytest.mark.parametrize(
+    ("desktop", "headless", "opted_in", "expected_folder"),
+    [
+        (False, False, False, None),
+        (False, True, True, "server"),
+        (True, False, False, "desktop"),
+        (True, True, False, None),
+        (True, False, True, "server"),
+    ],
+)
 @pytest.mark.asyncio
-async def test_a_launched_profile_saves_its_downloads(installed, monkeypatch, tmp_path):
-    """Playwright kept profile downloads as temporary artifacts and deleted them
-    when the browser closed, so users never got the file."""
-    monkeypatch.setattr(browser_downloads, "default_downloads_dir", lambda: tmp_path)
+async def test_only_enabled_launches_save_downloads(
+    installed, monkeypatch, tmp_path, desktop, headless, opted_in, expected_folder
+):
+    monkeypatch.setattr(browser_downloads, "default_downloads_dir", lambda: tmp_path / "desktop")
     browser = FakeBrowser()
     installed(FakeCamoufox(browser))
-    mgr = BrowserSessionManager()
+    mgr = BrowserSessionManager(
+        desktop_downloads=desktop, downloads_dir=tmp_path / "server" if opted_in else None
+    )
 
-    session = await mgr.launch("p1", {})
-    page = FakeBrowser()
-    for handler in browser.handlers["page"]:
-        handler(page)
-    for handler in page.handlers["download"]:
-        handler(FakeDownload("report.pdf"))
-    assert session.downloads is not None
-    while session.downloads._tasks:
-        await asyncio.gather(*list(session.downloads._tasks))
-
-    assert (tmp_path / "report.pdf").read_bytes() == b"payload"
+    session = await mgr.launch("p1", {"headless": headless})
+    try:
+        if expected_folder is None:
+            assert session.downloads is None
+            assert "page" not in browser.handlers
+            assert list(tmp_path.iterdir()) == []
+        else:
+            page = FakeBrowser()
+            for handler in browser.handlers["page"]:
+                handler(page)
+            for handler in page.handlers["download"]:
+                handler(FakeDownload("report.pdf"))
+            assert session.downloads is not None
+            while session.downloads._tasks:
+                await asyncio.gather(*list(session.downloads._tasks))
+            assert (tmp_path / expected_folder / "report.pdf").read_bytes() == b"payload"
+            assert list(tmp_path.iterdir()) == [tmp_path / expected_folder]
+    finally:
+        await mgr.close("p1")
 
 
 @pytest.mark.asyncio

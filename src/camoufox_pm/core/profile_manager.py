@@ -40,7 +40,13 @@ if TYPE_CHECKING:
 class ProfileManager:
     """Manage browser profiles: CRUD, cloning, export/import, groups."""
 
-    def __init__(self, storage_manager: StorageManager, data_dir: str = "data"):
+    def __init__(
+        self,
+        storage_manager: StorageManager,
+        data_dir: str = "data",
+        *,
+        desktop_downloads: bool = False,
+    ):
         self.storage = storage_manager
         self.sync_queue_event = asyncio.Event()
         self.data_dir = Path(data_dir)
@@ -50,7 +56,12 @@ class ProfileManager:
         # Active browser sessions are owned by a dedicated manager, which also
         # renews this process's leases for as long as its browsers are open.
         self.lease_holder = make_lease_holder()
-        self.browser_sessions = BrowserSessionManager(storage_manager, self.lease_holder)
+        self.browser_sessions = BrowserSessionManager(
+            storage_manager,
+            self.lease_holder,
+            downloads_dir=get_settings().browser_downloads_dir,
+            desktop_downloads=desktop_downloads,
+        )
         self.browser_sessions.on_stopped = self._on_browser_stopped
         self.action_controller = ActionController(self)
 

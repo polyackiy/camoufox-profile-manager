@@ -21,9 +21,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- Save files downloaded in a launched profile to the system Downloads folder
-  under the name the site suggests. They were previously kept only as temporary
-  Playwright artifacts and deleted when the browser closed.
+- Keep local desktop profile downloads after browser close. Files use the system
+  Downloads folder, including relocated Windows folders and Linux `user-dirs.dirs`.
+  Server and headless downloads can be saved by setting `CPM_BROWSER_DOWNLOADS_DIR`.
 
 ## [0.7.1] - 2026-12-07
 

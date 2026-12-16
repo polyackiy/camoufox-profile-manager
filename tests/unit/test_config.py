@@ -1,5 +1,8 @@
 """Tests for environment-based application settings."""
 
+import pytest
+from pydantic import ValidationError
+
 from camoufox_pm.config import Settings
 
 
@@ -20,6 +23,21 @@ def test_api_key_from_env(monkeypatch):
     monkeypatch.setenv("CPM_API_KEY", "secret")
     s = Settings(_env_file=None)
     assert s.api_key == "secret"
+
+
+def test_browser_downloads_opt_in_requires_an_absolute_directory(monkeypatch, tmp_path):
+    monkeypatch.delenv("CPM_BROWSER_DOWNLOADS_DIR", raising=False)
+    assert Settings(_env_file=None).browser_downloads_dir is None
+
+    monkeypatch.setenv("CPM_BROWSER_DOWNLOADS_DIR", "")
+    assert Settings(_env_file=None).browser_downloads_dir is None
+
+    monkeypatch.setenv("CPM_BROWSER_DOWNLOADS_DIR", "downloads")
+    with pytest.raises(ValidationError, match="must be an absolute path"):
+        Settings(_env_file=None)
+
+    monkeypatch.setenv("CPM_BROWSER_DOWNLOADS_DIR", str(tmp_path))
+    assert Settings(_env_file=None).browser_downloads_dir == tmp_path
 
 
 def test_the_reported_version_matches_the_package_metadata():

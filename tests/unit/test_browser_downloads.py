@@ -67,6 +67,9 @@ async def drain(saver: DownloadSaver) -> None:
         ("C:\\Windows\\b.txt", "b.txt"),
         ("CON.txt", "_CON.txt"),
         ("lpt1", "_lpt1"),
+        ("LPT².txt", "_LPT².txt"),
+        ("con .txt", "_con .txt"),
+        ("CONIN$", "_CONIN$"),
         ("re:port?.pdf", "re_port_.pdf"),
         ("tab\there.txt", "tab_here.txt"),
         ("x. ", "x"),
@@ -96,7 +99,7 @@ def test_existing_files_are_never_overwritten(tmp_path):
 
 async def test_download_is_saved_into_the_downloads_folder(tmp_path):
     page = FakePage()
-    saver = DownloadSaver(lambda: tmp_path)
+    saver = DownloadSaver(tmp_path)
     saver.attach(FakeContext([page]))
     download = FakeDownload("../report.pdf")
     page.fire("download", download)
@@ -107,7 +110,7 @@ async def test_download_is_saved_into_the_downloads_folder(tmp_path):
 
 async def test_pages_opened_later_are_watched(tmp_path):
     context = FakeContext()
-    saver = DownloadSaver(lambda: tmp_path)
+    saver = DownloadSaver(tmp_path)
     saver.attach(context)
     page = FakePage()
     context.fire("page", page)
@@ -118,7 +121,7 @@ async def test_pages_opened_later_are_watched(tmp_path):
 
 async def test_two_simultaneous_downloads_with_one_name_both_survive(tmp_path):
     page = FakePage()
-    saver = DownloadSaver(lambda: tmp_path)
+    saver = DownloadSaver(tmp_path)
     saver.attach(FakeContext([page]))
     page.fire("download", FakeDownload("same.txt"))
     page.fire("download", FakeDownload("same.txt"))
@@ -128,7 +131,7 @@ async def test_two_simultaneous_downloads_with_one_name_both_survive(tmp_path):
 
 async def test_failed_save_leaves_no_empty_file(tmp_path):
     page = FakePage()
-    saver = DownloadSaver(lambda: tmp_path)
+    saver = DownloadSaver(tmp_path)
     saver.attach(FakeContext([page]))
     page.fire("download", FakeDownload("broken.bin", fail=RuntimeError("canceled")))
     await drain(saver)
@@ -137,7 +140,7 @@ async def test_failed_save_leaves_no_empty_file(tmp_path):
 
 async def test_closing_discards_unfinished_downloads(tmp_path):
     page = FakePage()
-    saver = DownloadSaver(lambda: tmp_path)
+    saver = DownloadSaver(tmp_path)
     saver.attach(FakeContext([page]))
     page.fire("download", FakeDownload("big.iso", hold=True))
     await asyncio.sleep(0)
@@ -148,7 +151,7 @@ async def test_closing_discards_unfinished_downloads(tmp_path):
 
 async def test_downloads_after_close_are_ignored(tmp_path):
     page = FakePage()
-    saver = DownloadSaver(lambda: tmp_path)
+    saver = DownloadSaver(tmp_path)
     saver.attach(FakeContext([page]))
     await saver.aclose()
     page.fire("download", FakeDownload("late.txt"))
@@ -161,8 +164,47 @@ def test_linux_downloads_folder_honours_xdg(monkeypatch, tmp_path):
     assert default_downloads_dir() == tmp_path
 
 
+@pytest.mark.parametrize(
+    ("value", "relative_path"),
+    [
+        ('"$HOME/Загрузки"', "Загрузки"),
+        (r'"$HOME/Local \"downloads\" \$files"', 'Local "downloads" $files'),
+        ('"$HOME/"', None),
+    ],
+)
+def test_linux_downloads_folder_reads_user_dirs(monkeypatch, tmp_path, value, relative_path):
+    monkeypatch.setattr(browser_downloads.sys, "platform", "linux")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("XDG_DOWNLOAD_DIR", raising=False)
+    config = tmp_path / ".config"
+    config.mkdir()
+    (config / "user-dirs.dirs").write_text(
+        f'# User special directories\nXDG_DESKTOP_DIR="$HOME/Desktop"\nXDG_DOWNLOAD_DIR={value}\n',
+        encoding="utf-8",
+    )
+    expected = None if relative_path is None else tmp_path / relative_path
+    assert default_downloads_dir() == expected
+
+
+def test_linux_downloads_folder_reads_absolute_path_under_xdg_config_home(monkeypatch, tmp_path):
+    monkeypatch.setattr(browser_downloads.sys, "platform", "linux")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("XDG_DOWNLOAD_DIR", raising=False)
+    config = tmp_path / "settings"
+    config.mkdir()
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
+    directory = tmp_path / "Other downloads"
+    (config / "user-dirs.dirs").write_text(
+        f'XDG_DOWNLOAD_DIR="{directory.as_posix()}" # selected in desktop settings\n',
+        encoding="utf-8",
+    )
+    assert default_downloads_dir() == directory
+
+
 def test_downloads_folder_falls_back_to_home(monkeypatch, tmp_path):
     monkeypatch.setattr(browser_downloads.sys, "platform", "linux")
     monkeypatch.delenv("XDG_DOWNLOAD_DIR", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.setattr(browser_downloads.Path, "home", lambda: tmp_path)
     assert default_downloads_dir() == tmp_path / "Downloads"
