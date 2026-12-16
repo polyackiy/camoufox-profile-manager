@@ -213,6 +213,13 @@ Advanced/source configuration uses environment variables (prefix `CPM_`); copy
 | `CPM_SECURE_COOKIES` | `0`                   | Force the session cookie's `Secure` flag (set behind a TLS proxy) |
 | `CPM_CORS_ORIGINS` | `http://localhost:3000` | Comma-separated allowed origins                 |
 | `CPM_WEBUI_DIR`    | *(auto)*                | Override where the bundled web UI is served from |
+| `CPM_BROWSER_DOWNLOADS_DIR` | *(empty)* | Absolute host directory for browser profile downloads. Setting it enables persistent downloads for server and headless sessions. |
+
+Visible profiles started by the loopback desktop app save to the system Downloads
+folder by default, honoring relocated Windows folders and Linux `user-dirs.dirs`.
+Set `CPM_BROWSER_DOWNLOADS_DIR` to choose a different folder or opt in on a server.
+Every enabled profile on that instance writes to the configured directory on the
+manager host, so choose a directory accessible to the manager's OS account.
 
 Generate an encryption key with:
 

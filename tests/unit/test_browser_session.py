@@ -2,11 +2,13 @@
 
 import asyncio
 import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import psutil
 import pytest
 
+from camoufox_pm.core import browser_downloads
 from camoufox_pm.core import browser_session as bs
 from camoufox_pm.core.browser_session import (
     BrowserLaunchError,
@@ -178,6 +180,71 @@ async def test_without_camoufox_installed_the_error_says_how_to_install_it(monke
         BrowserLaunchError, match="Reinstall Camoufox Profile Manager with its dependencies"
     ):
         await mgr.launch("p1", {})
+
+
+class FakeDownload:
+    def __init__(self, name: str):
+        self.suggested_filename = name
+
+    async def save_as(self, path) -> None:
+        Path(path).write_bytes(b"payload")
+
+
+@pytest.mark.parametrize(
+    ("desktop", "headless", "opted_in", "expected_folder"),
+    [
+        (False, False, False, None),
+        (False, True, True, "server"),
+        (True, False, False, "desktop"),
+        (True, True, False, None),
+        (True, False, True, "server"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_only_enabled_launches_save_downloads(
+    installed, monkeypatch, tmp_path, desktop, headless, opted_in, expected_folder
+):
+    monkeypatch.setattr(browser_downloads, "default_downloads_dir", lambda: tmp_path / "desktop")
+    browser = FakeBrowser()
+    installed(FakeCamoufox(browser))
+    mgr = BrowserSessionManager(
+        desktop_downloads=desktop, downloads_dir=tmp_path / "server" if opted_in else None
+    )
+
+    session = await mgr.launch("p1", {"headless": headless})
+    try:
+        if expected_folder is None:
+            assert session.downloads is None
+            assert "page" not in browser.handlers
+            assert list(tmp_path.iterdir()) == []
+        else:
+            page = FakeBrowser()
+            for handler in browser.handlers["page"]:
+                handler(page)
+            for handler in page.handlers["download"]:
+                handler(FakeDownload("report.pdf"))
+            assert session.downloads is not None
+            while session.downloads._tasks:
+                await asyncio.gather(*list(session.downloads._tasks))
+            assert (tmp_path / expected_folder / "report.pdf").read_bytes() == b"payload"
+            assert list(tmp_path.iterdir()) == [tmp_path / expected_folder]
+    finally:
+        await mgr.close("p1")
+
+
+@pytest.mark.asyncio
+async def test_terminating_a_session_drains_its_downloads():
+    closed = []
+
+    class Saver:
+        async def aclose(self) -> None:
+            closed.append(True)
+
+    session = BrowserSession("p1", camoufox=None, process_id=None)
+    session.downloads = Saver()  # type: ignore[assignment]
+    await session.terminate()
+
+    assert closed == [True]
 
 
 @pytest.mark.asyncio

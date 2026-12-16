@@ -72,7 +72,11 @@ async def lifespan(app: FastAPI):
             maintenance_gate.register_manager()
             await storage_manager.initialize()
             data_dir = str(Path(settings.db_path).parent)
-            profile_manager = ProfileManager(storage_manager, data_dir)
+            profile_manager = ProfileManager(
+                storage_manager,
+                data_dir,
+                desktop_downloads=getattr(app.state, "local_desktop", False),
+            )
             await profile_manager.initialize()
             set_storage_manager(storage_manager)
             set_profile_manager(profile_manager)

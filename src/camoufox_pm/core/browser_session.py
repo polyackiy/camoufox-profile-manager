@@ -30,6 +30,7 @@ from loguru import logger
 
 from ..config import get_settings
 from .action_sync import ActionRun, ActionSync, CaptureInput
+from .browser_downloads import DownloadSaver
 from .renderer_probe import configure_renderer_probe
 from .socks_relay import SocksRelay
 
@@ -391,6 +392,7 @@ class BrowserSession:
         self._termination_task: asyncio.Task[None] | None = None
         self.context: Any = None
         self.action_capture: CaptureInput | None = None
+        self.downloads: DownloadSaver | None = None
 
     async def terminate(self) -> None:
         """Drain one strongly owned teardown, including after caller cancellation."""
@@ -427,6 +429,16 @@ class BrowserSession:
                 sdk_close_failed = True
                 logger.warning(f"Browser context close failed: {type(exc).__name__}")
 
+        if self.downloads is not None:
+            # After the context closes: unfinished downloads are discarded, as
+            # in any browser, rather than holding the close open.
+            try:
+                await self.downloads.aclose()
+            except asyncio.CancelledError:
+                cancelled = True
+            except Exception as exc:
+                logger.warning(f"Download cleanup failed: {type(exc).__name__}")
+
         # Blocking process waits must not freeze API/event-loop admission. The
         # strongly owned task drains this worker even after caller cancellation.
         await asyncio.to_thread(self._owned_processes.finish)
@@ -450,8 +462,17 @@ class BrowserSession:
 class BrowserSessionManager:
     """Track and control the browsers currently running."""
 
-    def __init__(self, storage: "StorageManager | None" = None, holder: str | None = None) -> None:
+    def __init__(
+        self,
+        storage: "StorageManager | None" = None,
+        holder: str | None = None,
+        *,
+        downloads_dir: Path | None = None,
+        desktop_downloads: bool = False,
+    ) -> None:
         self.active_sessions: dict[str, BrowserSession] = {}
+        self._downloads_dir = downloads_dir
+        self._desktop_downloads = desktop_downloads
         # Profile id -> how many launches are currently inside camoufox.start().
         # A count rather than a set, because two concurrent launches of one
         # profile both mark it and the first to leave would otherwise clear the
@@ -652,6 +673,14 @@ class BrowserSessionManager:
             # Expose the ready Playwright context; automation never reaches into
             # AsyncCamoufox internals or passes destination URLs at startup.
             session.context = browser
+            if self._downloads_dir is not None or (
+                self._desktop_downloads and not options.get("headless")
+            ):
+                session.downloads = DownloadSaver(self._downloads_dir)
+                try:
+                    session.downloads.attach(browser)
+                except Exception as exc:  # noqa: BLE001 - saving downloads must not block a launch
+                    logger.warning(f"Download saving unavailable: {type(exc).__name__}")
             if capture_launch is not None:
                 session.action_capture = capture_launch.channel
             session.on_exit = on_exit

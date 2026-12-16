@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     db_path: str = "data/profiles.db"
     secret_key: str | None = None
     webui_dir: str | None = None
+    browser_downloads_dir: Path | None = None
     # Lifetime of a login session. Sessions are stored server-side, so shortening
     # this takes effect for existing sessions on their next request.
     session_ttl_hours: int = 168
@@ -36,6 +37,24 @@ class Settings(BaseSettings):
     lease_ttl: int = 120
     backup_interval_hours: int = Field(default=24, ge=1)
     backup_retention: int = Field(default=7, ge=1)
+
+    @field_validator("browser_downloads_dir", mode="before")
+    @classmethod
+    def _empty_downloads_dir(cls, value: object) -> object:
+        return None if value == "" else value
+
+    @field_validator("browser_downloads_dir")
+    @classmethod
+    def _absolute_downloads_dir(cls, value: Path | None) -> Path | None:
+        if value is None:
+            return None
+        try:
+            path = value.expanduser()
+        except RuntimeError as error:
+            raise ValueError("CPM_BROWSER_DOWNLOADS_DIR must be an absolute path") from error
+        if not path.is_absolute():
+            raise ValueError("CPM_BROWSER_DOWNLOADS_DIR must be an absolute path")
+        return path
 
     @field_validator("lease_ttl")
     @classmethod
