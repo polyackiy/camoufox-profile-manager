@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import UUID
 
 import pytest
+from camoufox.fingerprints import Screen
 
 from camoufox_pm.core.browser_downloads import default_downloads_dir
 from camoufox_pm.core.browser_session import BrowserSessionManager
@@ -40,6 +41,9 @@ def relocated_windows_downloads(tmp_path):
 async def check_downloads(manager, directory: Path, profile_path: Path, origin: str, *, headless):
     options = Profile(name="Downloads").to_camoufox_launch_options()
     options.update(geoip=False, humanize=False, headless=headless, user_data_dir=str(profile_path))
+    if not headless:
+        # Small runner displays can rule out every Firefox identity in fpgen.
+        options["screen"] = Screen()
     session = await manager.launch("downloads", options)
     try:
         page = await session.context.new_page()
