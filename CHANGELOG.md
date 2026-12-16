@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-16
+
 ### Added
 
 - Administrators can select a local Camoufox executable per profile and view its
@@ -23,7 +25,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Keep local desktop profile downloads after browser close. Files use the system
   Downloads folder, including relocated Windows folders and Linux `user-dirs.dirs`.
-  Server and headless downloads can be saved by setting `CPM_BROWSER_DOWNLOADS_DIR`.
+  Server and headless downloads can be saved by setting `CPM_BROWSER_DOWNLOADS_DIR`
+  (#178, #179).
 
 ## [0.7.1] - 2026-12-07
 
@@ -1063,7 +1066,8 @@ First public release after a comprehensive revamp.
   Camoufox owns fingerprint generation for consistency.
 - Committed profile data, leaked proxy credentials, and duplicate/backup files.
 
-[Unreleased]: https://github.com/polyackiy/camoufox-profile-manager/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/polyackiy/camoufox-profile-manager/compare/v0.7.2...HEAD
+[0.7.2]: https://github.com/polyackiy/camoufox-profile-manager/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/polyackiy/camoufox-profile-manager/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/polyackiy/camoufox-profile-manager/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/polyackiy/camoufox-profile-manager/compare/v0.5.0...v0.6.0
