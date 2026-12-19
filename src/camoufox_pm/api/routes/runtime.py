@@ -18,6 +18,26 @@ async def browser_status():
     return ApiResponse(data=browser_installer.status())
 
 
+class BrowserSelection(BaseModel):
+    executable_path: str | None = Field(..., min_length=1, max_length=4096)
+
+
+@router.put("/system/browser", response_model=ApiResponse[BrowserStatus])
+def select_browser(request: BrowserSelection):
+    try:
+        return ApiResponse(
+            success=True,
+            message="Browser selection saved.",
+            data=browser_installer.select(request.executable_path),
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(500, "Could not save the browser selection.") from exc
+
+
 class BrowserInstallRequest(BaseModel):
     github_token: SecretStr | None = Field(default=None, min_length=1, max_length=255)
 

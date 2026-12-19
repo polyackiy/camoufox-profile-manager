@@ -241,6 +241,15 @@ def resolve(launch_options: dict[str, Any], preset: dict[str, Any] | None = None
 # preset is a combination that genuinely exists in the wild.
 
 
+def _browser_version() -> str:
+    from camoufox.pkgman import installed_verstr
+
+    from .browser_install import custom_browser_version, selected_browser
+
+    path = selected_browser()
+    return custom_browser_version(path) if path else installed_verstr()
+
+
 def _catalogue_version() -> Any:
     """The Firefox version Camoufox should pick its preset catalogue for.
 
@@ -252,9 +261,7 @@ def _catalogue_version() -> Any:
     from camoufox.fingerprints import PRESETS_V150_MIN_FF
 
     try:
-        from camoufox.pkgman import installed_verstr
-
-        return installed_verstr()
+        return _browser_version()
     except Exception:  # noqa: BLE001 - the browser may not be installed yet
         return PRESETS_V150_MIN_FF
 
@@ -331,9 +338,7 @@ def browser_major(fingerprint: dict[str, Any] | None) -> int | None:
 def installed_major() -> int | None:
     """The Firefox major version of the browser on disk."""
     try:
-        from camoufox.pkgman import installed_verstr
-
-        match = re.match(r"(\d+)", installed_verstr())
+        match = re.match(r"(\d+)", _browser_version())
         return int(match.group(1)) if match else None
     except Exception:  # noqa: BLE001 - the browser may not be installed
         return None
@@ -380,9 +385,7 @@ def can_resolve() -> bool:
     listed before ``camoufox fetch`` has run, while pinning cannot.
     """
     try:
-        from camoufox.pkgman import installed_verstr
-
-        return bool(installed_verstr())
+        return bool(_browser_version())
     except Exception:  # noqa: BLE001 - any failure means it is not usable
         return False
 

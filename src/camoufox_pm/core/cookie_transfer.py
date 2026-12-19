@@ -27,7 +27,7 @@ from camoufox.addons import DefaultAddons
 from camoufox.async_api import AsyncCamoufox
 from playwright.async_api import BrowserContext
 
-from .browser_install import ensure_browser_ready
+from .browser_install import ensure_browser_ready, selected_browser
 from .database import StaleWriteError
 from .leases import make_lease_holder
 from .profile_operations import profile_data_path, profile_operation, run_file_operation
@@ -559,7 +559,7 @@ class CookieTransfer:
         async with profile_operation(self.manager, profile_id, holder=holder) as profile:
             if profile.row_version != row_version:
                 raise StaleWriteError(profile_id, row_version)
-            ensure_browser_ready(profile.browser_settings.executable_path)
+            ensure_browser_ready(profile.browser_settings.executable_path or selected_browser())
             backup = None
             if mode == "replace":
                 try:
@@ -596,7 +596,7 @@ class CookieTransfer:
         async with profile_operation(self.manager, profile_id) as profile:
             if profile.row_version != row_version:
                 raise StaleWriteError(profile_id, row_version)
-            ensure_browser_ready(profile.browser_settings.executable_path)
+            ensure_browser_ready(profile.browser_settings.executable_path or selected_browser())
             source = profile_data_path(self.manager, profile) / "cookies.sqlite"
             with tempfile.TemporaryDirectory(
                 prefix=".cookie-export-", dir=self.manager.profiles_dir

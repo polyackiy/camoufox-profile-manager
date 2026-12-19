@@ -303,3 +303,17 @@ def test_packaged_recovery_refuses_control_symlink_without_chmod_or_gui(tmp_path
     assert target.stat().st_mode == original_mode
     assert not (target / "recovery-command.log").exists()
     config.get_settings.cache_clear()
+
+
+def test_browser_picker_only_returns_a_selection_to_the_manager(desktop_runtime):
+    desktop.run_desktop()
+    create = desktop_runtime.webview.create_window
+    picker = create.call_args.kwargs["js_api"]
+    window = create.return_value
+    window.get_current_url = Mock(return_value="https://example.org/")
+    window.create_file_dialog = Mock(side_effect=[None, ("/Applications/Camoufox.app",)])
+    assert picker.choose_browser() is None
+    window.create_file_dialog.assert_not_called()
+    window.get_current_url.return_value = create.call_args.args[1] + "settings/"
+    assert picker.choose_browser() is None
+    assert picker.choose_browser() == "/Applications/Camoufox.app"
