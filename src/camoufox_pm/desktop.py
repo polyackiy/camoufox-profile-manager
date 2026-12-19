@@ -132,8 +132,19 @@ def run_desktop(
                         "The local server could not start. See desktop.log in your data folder."
                     )
                 ui_host = "127.0.0.1" if host in ("0.0.0.0", "127.0.0.1") else host
+                origin = f"http://{ui_host}:{actual_port}/"
+
+                class BrowserPicker:
+                    def choose_browser(self) -> str | None:
+                        if window is None or not (window.get_current_url() or "").startswith(
+                            origin
+                        ):
+                            return None
+                        paths = window.create_file_dialog()
+                        return paths[0] if paths else None
+
                 window = webview.create_window(
-                    title, f"http://{ui_host}:{actual_port}/", width=1280, height=800
+                    title, origin, width=1280, height=800, js_api=BrowserPicker()
                 )
                 if window is None:
                     raise RuntimeError("The native window could not be created.")

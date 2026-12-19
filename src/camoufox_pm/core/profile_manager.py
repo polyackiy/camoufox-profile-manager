@@ -1031,7 +1031,7 @@ class ProfileManager:
                 }
 
             profile.storage_path = str(profile_data_path(self, profile))
-            options = profile.to_camoufox_launch_options()
+            options = profile.to_camoufox_launch_options(use_default_browser=not synchronized)
             options["headless"] = headless
             if window_size:
                 # Camoufox expects a (width, height) tuple, not a "1280x720" string.

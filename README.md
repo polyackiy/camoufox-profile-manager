@@ -130,8 +130,9 @@ of plausible parts.
 
 2. Install and open **Camoufox Profile Manager**. You do not need Python, Node.js
    or a terminal. On Mac, drag the app into Applications first.
-3. Click **Install browser** in the app, wait for the download, and create your
-   first profile. The app shows progress and provides a retry if installation fails.
+3. Click **Choose browser** to use an existing Camoufox installation or
+   **Install browser** to download one. On macOS, select **Camoufox.app**.
+   If prompted, choose **Prepare browser data** before launching your first profile.
 
 Older releases may only offer Python packages. Desktop installers are unsigned
 under the [release policy](docs/signing.md); macOS/Windows can show a security warning.

@@ -602,3 +602,19 @@ def test_authenticated_real_fetcher_keeps_wrapper_browser_pin_and_checksum(
     monkeypatch.setattr(browser_install, "browser_resources_ready", lambda: True)
     browser_install.BrowserInstaller()._install(SecretStr("test_token"))
     assert selected == [(pin.version, pin.build, paired_url, digest)]
+
+
+def test_local_browser_setup_only_prepares_resources(upstream_cache, monkeypatch):
+    cache = upstream_cache
+    monkeypatch.setattr(browser_install, "selected_browser", lambda: str(cache.executable))
+    monkeypatch.setattr(browser_install, "_selected_version", lambda path: "159.0")
+    monkeypatch.setattr(browser_install, "installed_browser", lambda: (False, None))
+    monkeypatch.setattr(
+        browser_install, "github_releases", Mock(side_effect=AssertionError("browser download"))
+    )
+    monkeypatch.setattr(cache.geolocation, "download_mmdb", lambda: write_resources(cache))
+    installer = browser_install.BrowserInstaller()
+    assert not installer.status().installed
+    installer._install()
+    assert installer.status().installed
+    browser_install.github_releases.assert_not_called()
