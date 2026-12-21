@@ -704,7 +704,18 @@ class ProfileManager:
 
         return success
 
-    @sync_mutation_guard
+    @staticmethod
+    def _fingerprint_launch_options(profile: Profile, synchronized: bool) -> dict[str, Any]:
+        from .browser_install import managed_executable
+
+        options = profile.to_camoufox_launch_options(use_default_browser=not synchronized)
+        if synchronized:
+            executable = managed_executable()
+            if executable is None:
+                raise ValueError("Synchronized profiles require the managed browser")
+            options["executable_path"] = str(executable)
+        return options
+
     async def refresh_browser_version(self, profile_id: str) -> Profile | None:
         """Move a profile's pinned machine onto the installed browser version.
 
@@ -713,52 +724,52 @@ class ProfileManager:
         unusual. This replaces only the browser-version part of the pin and keeps
         the hardware, which is what a real computer looks like after an update.
         """
-        profile = await self.get_profile(profile_id)
-        if not profile:
-            return None
-        if not profile.fingerprint:
-            # Nothing pinned yet, so there is nothing to age. The first launch
-            # will resolve against the current browser anyway.
-            raise ValueError("This profile has no pinned machine yet; launch it once first.")
+        async with sync_mutation(self, profile_id) as synchronized:
+            profile = await self.get_profile(profile_id)
+            if not profile:
+                return None
+            if not profile.fingerprint:
+                # Nothing pinned yet, so there is nothing to age. The first launch
+                # will resolve against the current browser anyway.
+                raise ValueError("This profile has no pinned machine yet; launch it once first.")
 
-        # Resolve for the OS the *pin* describes, not the profile's current
-        # setting. The two can disagree — someone may have changed the OS dropdown
-        # after the machine was pinned — and taking the user agent from the
-        # setting would then put, say, a macOS browser on Windows hardware.
-        options = profile.to_camoufox_launch_options()
-        pinned_os = fingerprint_store.pinned_os(profile.fingerprint)
-        if pinned_os:
-            options["os"] = pinned_os
+            # Resolve for the OS the *pin* describes, not the profile's current
+            # setting. The two can disagree — someone may have changed the OS dropdown
+            # after the machine was pinned — and taking the user agent from the
+            # setting would then put, say, a macOS browser on Windows hardware.
+            options = self._fingerprint_launch_options(profile, synchronized)
+            pinned_os = fingerprint_store.pinned_os(profile.fingerprint)
+            if pinned_os:
+                options["os"] = pinned_os
 
-        resolved = fingerprint_store.resolve(options)
-        if not resolved:
-            raise ValueError(
-                "Could not read the installed browser to refresh from. "
-                "Check that Camoufox is installed ('camoufox fetch')."
+            resolved = fingerprint_store.resolve(options)
+            if not resolved:
+                raise ValueError(
+                    "Could not read the installed browser to refresh from. "
+                    "Check that Camoufox is installed ('camoufox fetch')."
+                )
+
+            before = fingerprint_store.browser_major(profile.fingerprint)
+            profile.fingerprint = fingerprint_store.refresh_browser_version(
+                profile.fingerprint, resolved
             )
+            after = fingerprint_store.browser_major(profile.fingerprint)
+            profile.updated_at = datetime.now()
+            # Version-checked for the same reason an edit is: this reads the row,
+            # changes it and writes it back, so a save that lands in between would
+            # otherwise be reverted without a word.
+            await self.storage.update_profile(profile, expected_row_version=profile.row_version)
 
-        before = fingerprint_store.browser_major(profile.fingerprint)
-        profile.fingerprint = fingerprint_store.refresh_browser_version(
-            profile.fingerprint, resolved
-        )
-        after = fingerprint_store.browser_major(profile.fingerprint)
-        profile.updated_at = datetime.now()
-        # Version-checked for the same reason an edit is: this reads the row,
-        # changes it and writes it back, so a save that lands in between would
-        # otherwise be reverted without a word.
-        await self.storage.update_profile(profile, expected_row_version=profile.row_version)
-
-        await self.storage.log_usage(
-            UsageStats(
-                profile_id=profile_id,
-                action="refresh_browser_version",
-                details={"from": before, "to": after},
+            await self.storage.log_usage(
+                UsageStats(
+                    profile_id=profile_id,
+                    action="refresh_browser_version",
+                    details={"from": before, "to": after},
+                )
             )
-        )
-        logger.info(f"Profile {profile_id} browser version refreshed: {before} -> {after}")
-        return profile
+            logger.info(f"Profile {profile_id} browser version refreshed: {before} -> {after}")
+            return profile
 
-    @sync_mutation_guard
     async def reconcile_os(self, profile_id: str, keep_machine: bool) -> Profile | None:
         """Put a profile's OS setting and its pinned machine back in agreement.
 
@@ -773,57 +784,61 @@ class ProfileManager:
         GPU, cores, fonts and noise seeds. For a warmed-up account that is a real
         cost, which is why it is never the automatic answer.
         """
-        profile = await self.get_profile(profile_id)
-        if not profile:
-            return None
-        if not profile.fingerprint:
-            raise ValueError("This profile has no pinned machine yet, so nothing can disagree.")
+        async with sync_mutation(self, profile_id) as synchronized:
+            profile = await self.get_profile(profile_id)
+            if not profile:
+                return None
+            if not profile.fingerprint:
+                raise ValueError("This profile has no pinned machine yet, so nothing can disagree.")
 
-        pinned_os = fingerprint_store.pinned_os(profile.fingerprint)
-        if not pinned_os:
-            raise ValueError("Cannot tell which operating system this profile's machine describes.")
-        if pinned_os == profile.browser_settings.os:
-            # Regenerating hardware is irreversible for an account, so refuse
-            # rather than let a stale UI fire this at a profile that agrees.
-            raise ValueError(f"This profile is already set to {pinned_os}.")
-
-        was = profile.browser_settings.os
-        if keep_machine:
-            profile.browser_settings.os = pinned_os
-        else:
-            resolved = fingerprint_store.resolve(profile.to_camoufox_launch_options())
-            if not resolved:
+            pinned_os = fingerprint_store.pinned_os(profile.fingerprint)
+            if not pinned_os:
                 raise ValueError(
-                    "Could not resolve a machine for this operating system. "
-                    "Check that Camoufox is installed ('camoufox fetch')."
+                    "Cannot tell which operating system this profile's machine describes."
                 )
-            profile.fingerprint = resolved
-            # The stored screen described the machine that has just been replaced.
-            width, height = resolved.get("screen.width"), resolved.get("screen.height")
-            if width and height:
-                profile.browser_settings.screen = f"{width}x{height}"
+            if pinned_os == profile.browser_settings.os:
+                # Regenerating hardware is irreversible for an account, so refuse
+                # rather than let a stale UI fire this at a profile that agrees.
+                raise ValueError(f"This profile is already set to {pinned_os}.")
 
-        profile.updated_at = datetime.now()
-        # Version-checked for the same reason an edit is: this reads the row,
-        # changes it and writes it back, so a save that lands in between would
-        # otherwise be reverted without a word.
-        await self.storage.update_profile(profile, expected_row_version=profile.row_version)
-        await self.storage.log_usage(
-            UsageStats(
-                profile_id=profile_id,
-                action="reconcile_os",
-                details={
-                    "kept": "machine" if keep_machine else "setting",
-                    "from": was,
-                    "to": profile.browser_settings.os,
-                },
+            was = profile.browser_settings.os
+            if keep_machine:
+                profile.browser_settings.os = pinned_os
+            else:
+                options = self._fingerprint_launch_options(profile, synchronized)
+                resolved = fingerprint_store.resolve(options)
+                if not resolved:
+                    raise ValueError(
+                        "Could not resolve a machine for this operating system. "
+                        "Check that Camoufox is installed ('camoufox fetch')."
+                    )
+                profile.fingerprint = resolved
+                # The stored screen described the machine that has just been replaced.
+                width, height = resolved.get("screen.width"), resolved.get("screen.height")
+                if width and height:
+                    profile.browser_settings.screen = f"{width}x{height}"
+
+            profile.updated_at = datetime.now()
+            # Version-checked for the same reason an edit is: this reads the row,
+            # changes it and writes it back, so a save that lands in between would
+            # otherwise be reverted without a word.
+            await self.storage.update_profile(profile, expected_row_version=profile.row_version)
+            await self.storage.log_usage(
+                UsageStats(
+                    profile_id=profile_id,
+                    action="reconcile_os",
+                    details={
+                        "kept": "machine" if keep_machine else "setting",
+                        "from": was,
+                        "to": profile.browser_settings.os,
+                    },
+                )
             )
-        )
-        logger.info(
-            f"Profile {profile_id} reconciled to {profile.browser_settings.os} "
-            f"by keeping the {'machine' if keep_machine else 'setting'}"
-        )
-        return profile
+            logger.info(
+                f"Profile {profile_id} reconciled to {profile.browser_settings.os} "
+                f"by keeping the {'machine' if keep_machine else 'setting'}"
+            )
+            return profile
 
     async def clear_geography(self, profile_ids: list[str]) -> dict[str, list[str]]:
         """Drop the stored timezone and coordinates so the proxy supplies both.

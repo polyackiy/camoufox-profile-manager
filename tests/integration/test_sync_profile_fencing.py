@@ -256,3 +256,38 @@ async def test_bound_launch_selects_only_managed_browser(
         value = {"executable_path": "/alternate"} if override == "from_options" else "/alternate"
         with pytest.raises(BrowserLaunchError, match="managed browser"):
             await manager.launch_browser(profile.id, **{override: value})
+
+
+@pytest.mark.parametrize("operation", ["refresh", "reconcile"])
+async def test_synchronized_fingerprint_updates_use_managed_browser(
+    synchronized, tmp_path, monkeypatch, operation
+):
+    from camoufox_pm.core import browser_install, fingerprint_store
+
+    manager, profile, _ = synchronized
+    local = tmp_path / "local" / "camoufox.exe"
+    managed = tmp_path / "managed" / "camoufox.exe"
+    monkeypatch.setattr(browser_install, "selected_browser", lambda: str(local))
+    monkeypatch.setattr(browser_install, "managed_executable", lambda: managed)
+    monkeypatch.setenv("CAMOUFOX_EXECUTABLE_PATH", str(local))
+    profile.browser_settings.os = "linux"
+    profile.fingerprint = {
+        "navigator.platform": "Win32",
+        "navigator.userAgent": "Mozilla/5.0 (Windows NT 10.0; rv:157.0) Gecko/20100101 Firefox/157.0",
+    }
+    await manager.storage.update_profile(profile, expected_row_version=profile.row_version)
+
+    def resolve(options):
+        version = "159.0" if options.get("executable_path") == str(managed) else "158.0"
+        return {
+            "navigator.platform": "Linux x86_64",
+            "navigator.userAgent": f"Mozilla/5.0 (X11; Linux x86_64; rv:{version}) Gecko/20100101 Firefox/{version}",
+        }
+
+    monkeypatch.setattr(fingerprint_store, "resolve", resolve)
+    if operation == "refresh":
+        updated = await manager.refresh_browser_version(profile.id)
+    else:
+        updated = await manager.reconcile_os(profile.id, keep_machine=False)
+
+    assert fingerprint_store.browser_major(updated.fingerprint) == 159

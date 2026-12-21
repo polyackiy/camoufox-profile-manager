@@ -121,8 +121,26 @@ def _selected_version(path: str) -> str:
 
     version = custom_browser_version(path)
 
-    if not build_file(Path(path), "properties.json").is_file():
-        raise ValueError("Select a Camoufox installation with properties.json.")
+    manifest = build_file(Path(path), "properties.json")
+    try:
+        if not manifest.is_file():
+            raise ValueError
+        properties = json.loads(manifest.read_text(encoding="utf-8"))
+        if (
+            not isinstance(properties, list)
+            or not properties
+            or not all(
+                isinstance(entry, dict)
+                and isinstance(entry.get("property"), str)
+                and entry["property"]
+                and isinstance(entry.get("type"), str)
+                and entry["type"]
+                for entry in properties
+            )
+        ):
+            raise ValueError
+    except (OSError, ValueError):
+        raise ValueError("Select a Camoufox installation with a valid properties.json.") from None
     return version
 
 
