@@ -41,9 +41,14 @@ manager remembers your choice when local storage is available. Interface languag
 never changes a profile's fingerprint languages, timezone, cookies or settings.
 
 1. Open **Camoufox Profile Manager**. It keeps your data separately from the installed app.
-2. Choose **Install browser** in the setup banner. Internet access is needed for
-   this initial download. Progress and errors appear in the app; if downloading
-   fails, retry. **Retry download** is also available in Settings.
+2. Choose **Choose browser** in the setup banner or Settings and select the
+   Camoufox executable (on macOS, select **Camoufox.app**). In the web UI,
+   enter its absolute path on the manager host and click **Use this path**.
+   If prompted, **Prepare browser data** downloads missing location data and
+   the fingerprint model without downloading another browser. Profiles with
+   their own executable keep it. Synchronized profiles still require the managed
+   browser. To switch back, choose **Use managed browser** in Settings.
+   If you need a new copy, choose **Install browser**.
 3. Choose **Create first profile** or **New profile**. Give it a name you recognize.
 4. Leave the advanced fingerprint settings at their defaults. Add a proxy only if
    you already have one; check it before relying on its location.

@@ -247,3 +247,55 @@ async def test_profile_remains_readable_when_binary_stat_fails(client, executabl
     listing = await client.get("/api/v1/profiles")
     assert listing.status_code == 200
     assert listing.json()["profiles"][0]["id"] == profile["id"]
+
+
+async def test_local_default_browser(client, executable, tmp_path, monkeypatch, profile_manager):
+    from camoufox_pm.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "db_path", str(tmp_path / "profiles.db"))
+    monkeypatch.setattr(browser_install, "installed_browser", lambda: (False, None))
+    monkeypatch.setattr(browser_install, "browser_resources_ready", lambda: False)
+    properties = executable.parents[1] / "Resources/properties.json"
+    valid_properties = '[{"property": "navigator.userAgent", "type": "str"}]'
+    properties.write_text(valid_properties, encoding="utf-8")
+    url = "/api/v1/system/browser"
+    profile = await profile_manager.create_profile("Default", generate_fingerprint=False)
+    response = await client.put(url, json={"executable_path": str(executable.parents[2])})
+    assert response.status_code == 200
+    assert response.json()["data"]["installed"] is False
+    assert response.json()["data"]["executable_path"] == str(executable)
+    monkeypatch.setattr(browser_install, "browser_resources_ready", lambda: True)
+    assert browser_install.BrowserInstaller().status().installed
+    assert (await client.put(url, json={"executable_path": "relative"})).status_code == 422
+    assert profile.to_camoufox_launch_options()["executable_path"] == str(executable)
+    assert "executable_path" not in profile.to_camoufox_launch_options(use_default_browser=False)
+    profile.browser_settings.executable_path = "/other"
+    assert profile.to_camoufox_launch_options()["executable_path"] == "/other"
+    properties.write_text("[", encoding="utf-8")
+    corrupted = (await client.get(url)).json()["data"]
+    assert corrupted["state"] == "error"
+    assert corrupted["installed"] is False
+    assert corrupted["executable_path"] == str(executable)
+    properties.write_text(valid_properties, encoding="utf-8")
+    assert (await client.get(url)).json()["data"]["installed"] is True
+    executable.unlink()
+    assert (await client.get(url)).json()["data"]["state"] == "error"
+    cleared = await client.put(url, json={"executable_path": None})
+    assert cleared.json()["data"]["executable_path"] is None
+    assert browser_install.selected_browser() is None
+
+
+@pytest.mark.parametrize(
+    "contents", ["[", "{}", "[]", "[{}]", '[{"property": "navigator.userAgent"}]']
+)
+async def test_local_browser_selection_rejects_invalid_properties(
+    client, executable, tmp_path, monkeypatch, contents
+):
+    from camoufox_pm.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "db_path", str(tmp_path / "profiles.db"))
+    monkeypatch.setattr(browser_install, "browser_resources_ready", lambda: True)
+    (executable.parents[1] / "Resources/properties.json").write_text(contents, encoding="utf-8")
+    response = await client.put("/api/v1/system/browser", json={"executable_path": str(executable)})
+    assert response.status_code == 422
+    assert browser_install.selected_browser() is None

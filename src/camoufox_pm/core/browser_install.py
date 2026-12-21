@@ -93,12 +93,65 @@ def github_releases(repository: str, token: SecretStr | None = None) -> list[dic
 
 
 class BrowserStatus(BaseModel):
+    executable_path: str | None = None
     installed: bool
     version: str | None = None
     state: Literal["idle", "downloading", "ready", "error"] = "idle"
     progress: int | None = None
     message: str = "Download the browser to open your first profile."
     error: str | None = None
+
+
+def _selection_file() -> Path:
+    from camoufox_pm.config import get_settings
+
+    return Path(get_settings().db_path).expanduser().with_suffix(".browser.json")
+
+
+def selected_browser() -> str | None:
+    """Machine-local default, never copied into profiles or their archives."""
+    try:
+        return str(json.loads(_selection_file().read_text(encoding="utf-8"))["executable_path"])
+    except FileNotFoundError:
+        return None
+
+
+def _selected_version(path: str) -> str:
+    from camoufox.pkgman import build_file
+
+    version = custom_browser_version(path)
+
+    manifest = build_file(Path(path), "properties.json")
+    try:
+        if not manifest.is_file():
+            raise ValueError
+        properties = json.loads(manifest.read_text(encoding="utf-8"))
+        if (
+            not isinstance(properties, list)
+            or not properties
+            or not all(
+                isinstance(entry, dict)
+                and isinstance(entry.get("property"), str)
+                and entry["property"]
+                and isinstance(entry.get("type"), str)
+                and entry["type"]
+                for entry in properties
+            )
+        ):
+            raise ValueError
+    except (OSError, ValueError):
+        raise ValueError("Select a Camoufox installation with a valid properties.json.") from None
+    return version
+
+
+def default_browser() -> tuple[bool, str | None]:
+    path = selected_browser()
+    if path:
+        try:
+            return True, _selected_version(path)
+        except ValueError:
+            return False, None
+    return installed_browser()
 
 
 def installed_browser() -> tuple[bool, str | None]:
@@ -274,17 +327,52 @@ class BrowserInstaller:
         self._state = BrowserStatus(installed=False)
         self._thread: threading.Thread | None = None
 
+    def select(self, value: str | None) -> BrowserStatus:
+        target = _selection_file()
+        with self._lock:
+            if self._state.state == "downloading":
+                raise RuntimeError("Wait for browser setup to finish.")
+            if value is None:
+                target.unlink(missing_ok=True)
+            else:
+                path = Path(value.strip().strip('"'))
+                if path.suffix.lower() == ".app":
+                    path = path / "Contents/MacOS/camoufox"
+                _selected_version(str(path))
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with TemporaryDirectory(dir=target.parent) as directory:
+                    temp = Path(directory) / target.name
+                    temp.write_text(json.dumps({"executable_path": str(path)}), encoding="utf-8")
+                    temp.replace(target)
+            self._state = BrowserStatus(installed=False)
+        return self.status()
+
     def status(self) -> BrowserStatus:
-        installed, version = installed_browser()
+        version: str | None
+        path = selected_browser()
+        if path:
+            try:
+                version = _selected_version(path)
+            except ValueError as exc:
+                return BrowserStatus(
+                    installed=False, executable_path=path, state="error", message="", error=str(exc)
+                )
+            installed = True
+        else:
+            installed, version = installed_browser()
         installed = installed and browser_resources_ready()
         with self._lock:
-            result = self._state.model_copy(update={"installed": installed, "version": version})
+            result = self._state.model_copy(
+                update={"installed": installed, "version": version, "executable_path": path}
+            )
         if result.state not in ("downloading", "error"):
             result.state = "ready" if installed else "idle"
             result.message = (
                 "Browser is ready."
                 if installed
-                else "Download the browser to open your first profile."
+                else "Camoufox found. Prepare location data and the fingerprint model to launch profiles."
+                if path
+                else "Select an existing browser or download Camoufox."
             )
         return result
 
@@ -319,7 +407,7 @@ class BrowserInstaller:
                     self._install()
                 else:
                     self._install(github_token)
-            installed, version = installed_browser()
+            installed, version = default_browser()
             if not installed or not browser_resources_ready():
                 raise RuntimeError(
                     "The browser download finished but required browser files are missing. Try again."
@@ -375,7 +463,10 @@ class BrowserInstaller:
                 file.seek(0)
                 return file
 
-        if not installed_browser()[0]:
+        path = selected_browser()
+        if path:
+            _selected_version(path)
+        elif not installed_browser()[0]:
             from camoufox.browser_pin import is_explicit_choice
             from camoufox.multiversion import load_config
 

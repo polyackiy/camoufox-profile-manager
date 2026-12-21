@@ -317,7 +317,7 @@ class Profile(BaseModel):
             self.storage_path = f"{base_path}/profile_{self.id}"
         return self.storage_path
 
-    def to_camoufox_launch_options(self) -> dict[str, Any]:
+    def to_camoufox_launch_options(self, *, use_default_browser: bool = True) -> dict[str, Any]:
         """Build the keyword arguments passed to ``AsyncCamoufox``.
 
         Passes high-level constraints and lets Camoufox generate the fingerprint;
@@ -335,8 +335,11 @@ class Profile(BaseModel):
             # Let Camoufox derive geo/timezone from the proxy IP unless we set coordinates.
             "geoip": not bool(bs.geolocation),
         }
-        if bs.executable_path is not None:
-            options["executable_path"] = bs.executable_path
+        from .browser_install import selected_browser
+
+        executable = bs.executable_path or (selected_browser() if use_default_browser else None)
+        if executable is not None:
+            options["executable_path"] = executable
         # "none" fully disables WebRTC; other modes use Camoufox's default handling
         # (which reports the proxy's public IP when a proxy is set).
         if bs.webrtc_mode == WebRTCMode.NONE:

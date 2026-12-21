@@ -649,6 +649,7 @@ export interface SystemConfig {
 }
 
 export interface BrowserReadiness {
+  executable_path?: string | null
   installed: boolean
   version: string | null
   state: 'idle' | 'downloading' | 'ready' | 'error'
@@ -783,6 +784,12 @@ export const authAPI = {
 export const systemAPI = {
   async browser(): Promise<BrowserReadiness> {
     const body = await request<{ data: BrowserReadiness }>(`${API_PREFIX}/system/browser`)
+    return body.data
+  },
+  async selectBrowser(executable_path: string | null): Promise<BrowserReadiness> {
+    const body = await request<{ data: BrowserReadiness }>(`${API_PREFIX}/system/browser`, {
+      method: 'PUT', body: JSON.stringify({ executable_path }),
+    })
     return body.data
   },
   async installBrowser(githubToken?: string): Promise<BrowserReadiness> {

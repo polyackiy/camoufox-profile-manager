@@ -131,6 +131,7 @@ async def test_runtime_routes_use_existing_api_auth_guard(client, monkeypatch):
     monkeypatch.setattr(runtime, "browser_installer", installer)
     for path, method in [
         ("/system/browser", "GET"),
+        ("/system/browser", "PUT"),
         ("/system/browser/install", "POST"),
         ("/system/updates", "GET"),
         ("/system/updates/prepare", "POST"),
