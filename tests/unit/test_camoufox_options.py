@@ -68,6 +68,28 @@ def test_stable_canvas_sets_the_pref_and_is_off_by_default():
     assert stable["firefox_user_prefs"] == {"privacy.baselineFingerprintingProtection": False}
 
 
+def test_single_language_gets_base_fallback():
+    single = Profile(
+        name="single", browser_settings=BrowserSettings(languages=["en-US"])
+    ).to_camoufox_launch_options()
+    assert single["locale"] == "en-US,en"
+
+    regional = Profile(
+        name="regional", browser_settings=BrowserSettings(languages=["de-DE"])
+    ).to_camoufox_launch_options()
+    assert regional["locale"] == "de-DE,de"
+
+    complete = Profile(
+        name="complete", browser_settings=BrowserSettings(languages=["en-US", "en"])
+    ).to_camoufox_launch_options()
+    assert complete["locale"] == "en-US,en"
+
+
+def test_default_language_chain_is_complete():
+    default = Profile(name="default").to_camoufox_launch_options()
+    assert default["locale"] == "en-US,en"
+
+
 def test_window_tuple_from_width_height():
     p = Profile(
         name="t",

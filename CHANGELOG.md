@@ -6,6 +6,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Exclude the bundled uBlock Origin add-on and disable Firefox tracking/fingerprinting URL protections during profile launches so Stripe.js telemetry (`r.stripe.com`, `m.stripe.network`) is not blocked during checkout.
+- Add a base-language fallback to the locale chain (`en-US` → `en-US,en`) so single-language profiles expose a complete `navigator.languages` / `Accept-Language` chain and avoid magic-link sign-in rejections.
+
 ## [0.7.2] - 2026-12-16
 
 ### Added

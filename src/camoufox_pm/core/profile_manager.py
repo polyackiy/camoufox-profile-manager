@@ -13,6 +13,7 @@ from camoufox_pm.config import get_settings
 
 from . import fingerprint_store, profile_archive, proxy_check
 from .action_sync_controller import ActionController
+from .browser_defaults import apply_launch_defaults
 from .browser_install import custom_browser_version
 from .browser_session import BrowserLaunchError, BrowserSessionManager
 from .database import StaleWriteError, StorageManager
@@ -1083,6 +1084,8 @@ class ProfileManager:
                     "extensions.update.enabled": False,
                     "extensions.update.autoUpdateDefault": False,
                 }
+
+            apply_launch_defaults(options)
 
             # Pin the machine on the first launch and replay it on every one after,
             # so the profile is the same computer each session instead of new

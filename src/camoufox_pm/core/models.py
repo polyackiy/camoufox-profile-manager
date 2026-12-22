@@ -40,6 +40,24 @@ def generate_group_id() -> str:
     return generate_short_id(8)
 
 
+def locale_preferences(languages: list[str] | None) -> list[str]:
+    """Return the full locale chain, with a base-language fallback when missing.
+
+    A single primary locale such as ``en-US`` can make Camoufox expose a
+    one-element ``navigator.languages`` array, which stands out from a normal
+    desktop browser and can trigger Claude's ``sign_in_not_permitted`` login
+    rejection.  Keep the configured chain intact and append the base language
+    right after the primary locale if it is not already present.
+    """
+    chain = [value.strip() for value in (languages or []) if value and value.strip()]
+    if not chain:
+        return ["en-US", "en"]
+    base = chain[0].split("-", 1)[0]
+    if base and base != chain[0] and base not in chain:
+        chain.insert(1, base)
+    return chain
+
+
 def generate_schedule_id() -> str:
     """Generate a short ID for a schedule."""
     return generate_short_id(8)
@@ -326,7 +344,7 @@ class Profile(BaseModel):
         bs = self.browser_settings
         options: dict[str, Any] = {
             "os": bs.os,
-            "locale": ",".join(bs.languages) if bs.languages else "en-US",
+            "locale": ",".join(locale_preferences(bs.languages)),
             "config": bs.to_camoufox_config(),
             "user_data_dir": self.get_storage_path(),
             "persistent_context": True,
