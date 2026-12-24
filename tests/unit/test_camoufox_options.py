@@ -68,21 +68,26 @@ def test_stable_canvas_sets_the_pref_and_is_off_by_default():
     assert stable["firefox_user_prefs"] == {"privacy.baselineFingerprintingProtection": False}
 
 
-def test_single_language_gets_base_fallback():
-    single = Profile(
-        name="single", browser_settings=BrowserSettings(languages=["en-US"])
-    ).to_camoufox_launch_options()
-    assert single["locale"] == "en-US,en"
+@pytest.mark.parametrize(
+    ("languages", "expected"),
+    [
+        (["en-US"], "en-US,en"),
+        (["de-DE"], "de-DE,de"),
+        (["ES-es"], "ES-es,es"),
+        (["zh-Hant-TW"], "zh-Hant-TW,zh"),
+        (["en"], "en"),
+        (["en-US", "en"], "en-US,en"),
+        (["fr-CA", "en-US"], "fr-CA,en-US"),
+        (["fr-CA,en-US"], "fr-CA,en-US"),
+        ([], "en-US,en"),
+    ],
+)
+def test_launch_language_preferences(languages, expected):
+    settings = BrowserSettings(languages=languages)
+    options = Profile(name="locale", browser_settings=settings).to_camoufox_launch_options()
 
-    regional = Profile(
-        name="regional", browser_settings=BrowserSettings(languages=["de-DE"])
-    ).to_camoufox_launch_options()
-    assert regional["locale"] == "de-DE,de"
-
-    complete = Profile(
-        name="complete", browser_settings=BrowserSettings(languages=["en-US", "en"])
-    ).to_camoufox_launch_options()
-    assert complete["locale"] == "en-US,en"
+    assert options["locale"] == expected
+    assert settings.languages == languages
 
 
 def test_default_language_chain_is_complete():
