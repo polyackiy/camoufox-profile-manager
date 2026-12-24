@@ -31,6 +31,8 @@
   "Proxy changed since this launch": "Прокси изменён после этого запуска",
   "Last used": "Последний запуск",
   "Could not launch browser": "Не удалось запустить браузер",
+  "Windows Smart App Control blocked this browser from starting.": "Интеллектуальное управление приложениями Windows (Smart App Control) заблокировало запуск браузера.",
+  "A Windows security policy blocked this browser from starting.": "Политика безопасности Windows заблокировала запуск браузера.",
   "Could not close browser": "Не удалось закрыть браузер",
   "Packing the profile…": "Упаковка профиля…",
   "Cookies and history make this take a moment.": "Упаковка куки и истории может занять некоторое время.",

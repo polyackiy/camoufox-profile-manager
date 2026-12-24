@@ -126,6 +126,30 @@ class OnboardingLocaleUI(Localized, DesktopUI):
         self.assertEqual(sum(path.endswith("/launch") for _, path, _ in self.calls), 1)
         self.assertEqual(sum(path.endswith("/close") for _, path, _ in self.calls), 1)
 
+    def test_confirmed_windows_policy_refusal_is_localized(self):
+        self.browser_state.update(installed=True, state="ready", version="test")
+        self.profiles = [profile(1)]
+        self.page.route(
+            "**/api/v1/profiles/profile-1/launch",
+            lambda route: route.fulfill(
+                status=500,
+                json={
+                    "error": {
+                        "code": "browser_launch_blocked_by_windows_policy",
+                        "message": "raw Playwright output with a private command line",
+                    },
+                },
+            ),
+        )
+        self.page.goto(self.origin)
+        self.button("Run").click()
+        status = self.page.get_by_role("status").filter(
+            has_text=self.tr("A Windows security policy blocked this browser from starting.")
+        )
+        expect(status).to_be_visible()
+        expect(status).not_to_contain_text("private command line")
+        expect(self.button("Run")).to_be_enabled()
+
     def test_unconfirmed_stop_stays_active_until_explicit_retry(self):
         self.browser_state.update(installed=True, state="ready", version="test")
         self.profiles = [profile(1)]
