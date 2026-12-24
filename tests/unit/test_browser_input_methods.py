@@ -128,7 +128,7 @@ async def test_focus_preference_is_present_before_launch_and_user_js_is_restored
     manager = bs.BrowserSessionManager()
     options = {"persistent_context": True, "user_data_dir": str(tmp_path)}
     if fail:
-        with pytest.raises(bs.BrowserLaunchError, match="launch failed"):
+        with pytest.raises(bs.BrowserLaunchError, match="^Failed to launch browser$"):
             await manager.launch("ime", options)
     else:
         await manager.launch("ime", options)

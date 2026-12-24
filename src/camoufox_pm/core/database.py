@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from .crypto import decrypt, encrypt
 from .leases import lease_expired
 from .models import (
+    BrowserExitRecord,
     Profile,
     ProfileGroup,
     ProfileStatus,
@@ -325,6 +326,16 @@ class DatabaseManager:
             json.dumps(profile.tags, ensure_ascii=False),
         )
 
+    def _proxy_changed(self, profile_id: str, proxy: ProxyConfig | None) -> bool:
+        """Compare inside the writer transaction. Re-encrypted passwords differ on disk."""
+        row = self._connection.execute(
+            "SELECT proxy_config FROM profiles WHERE id = ?", (profile_id,)
+        ).fetchone()
+        if row is None:
+            return False
+        stored = _deserialize_proxy(json.loads(row[0])) if row[0] else None
+        return stored != proxy
+
     def _upsert_profile(self, profile: Profile) -> None:
         """Insert the row, or overwrite the columns a save owns.
 
@@ -355,9 +366,10 @@ class DatabaseManager:
                 last_used = excluded.last_used,
                 fingerprint = excluded.fingerprint,
                 proxy_check = excluded.proxy_check,
-                tags = excluded.tags
+                tags = excluded.tags,
+                proxy_revision = profiles.proxy_revision + ?
         """,
-            self._profile_columns(profile),
+            (*self._profile_columns(profile), int(self._proxy_changed(profile.id, profile.proxy))),
         )
 
     async def insert_profile_if_absent(self, profile: Profile) -> bool:
@@ -399,11 +411,13 @@ class DatabaseManager:
         or take another instance's lease.
         """
         profile.updated_at = datetime.now()
-        if expected_row_version is None:
-            self._upsert_profile(profile)
-        else:
-            self._save_profile_if_unchanged(profile, expected_row_version)
-        self._connection.commit()
+        with self._connection:
+            if not self._connection.in_transaction:
+                self._connection.execute("BEGIN IMMEDIATE")
+            if expected_row_version is None:
+                self._upsert_profile(profile)
+            else:
+                self._save_profile_if_unchanged(profile, expected_row_version)
         logger.debug(f"Profile {profile.name} saved")
 
     def _save_profile_if_unchanged(self, profile: Profile, expected_row_version: int) -> None:
@@ -419,16 +433,25 @@ class DatabaseManager:
                 name = ?, group_id = ?, status = ?, browser_settings = ?,
                 proxy_config = ?, extensions = ?, storage_path = ?, notes = ?,
                 created_at = ?, updated_at = ?, last_used = ?, fingerprint = ?,
-                proxy_check = ?, tags = ?, row_version = row_version + 1
+                proxy_check = ?, tags = ?, row_version = row_version + 1,
+                proxy_revision = proxy_revision + ?
             WHERE id = ? AND row_version = ? AND deleted_at IS NULL
             """,
-            (*self._profile_columns(profile)[1:], profile.id, expected_row_version),
+            (
+                *self._profile_columns(profile)[1:],
+                int(self._proxy_changed(profile.id, profile.proxy)),
+                profile.id,
+                expected_row_version,
+            ),
         )
         if cursor.rowcount == 0:
             raise StaleWriteError(profile.id, expected_row_version)
         # Keep the caller's copy in step with the row it just wrote: the next
         # edit reads its row_version, and it must be the one this write produced.
         profile.row_version = expected_row_version + 1
+        profile.proxy_revision = self._connection.execute(
+            "SELECT proxy_revision FROM profiles WHERE id = ?", (profile.id,)
+        ).fetchone()[0]
 
     async def get_profile(self, profile_id: str, include_deleted: bool = False) -> Profile | None:
         """Get an active profile, or explicitly include the trash."""
@@ -461,14 +484,17 @@ class DatabaseManager:
             raise ValueError("Durable profile publication requires an idle transaction")
         previous = int(connection.execute("PRAGMA synchronous").fetchone()[0])
         original_version = profile.row_version
+        original_proxy_revision = profile.proxy_revision
         connection.execute("PRAGMA synchronous=FULL")
         try:
+            connection.execute("BEGIN IMMEDIATE")
             profile.updated_at = datetime.now()
             self._save_profile_if_unchanged(profile, expected_row_version)
             connection.commit()
         except BaseException:
             connection.rollback()
             profile.row_version = original_version
+            profile.proxy_revision = original_proxy_revision
             raise
         finally:
             connection.execute(f"PRAGMA synchronous={previous}")
@@ -512,6 +538,14 @@ class DatabaseManager:
             ),
         )
         self._connection.commit()
+
+    async def set_last_browser_exit(self, profile_id: str, record: BrowserExitRecord) -> None:
+        """A successful launch owns this field, independently of profile saves."""
+        with self._connection:
+            self._connection.execute(
+                "UPDATE profiles SET last_browser_exit = ? WHERE id = ? AND deleted_at IS NULL",
+                (record.model_dump_json(), profile_id),
+            )
 
     async def delete_profile(self, profile_id: str) -> bool:
         """Delete a profile, and the schedules that would otherwise fire against it."""
@@ -595,6 +629,43 @@ class DatabaseManager:
             params.append(offset)
         rows = self._connection.execute(query, params).fetchall()
         return [self._row_to_profile(row) for row in rows]
+
+    async def profile_list_state(self, visible: set[str] | None) -> tuple:
+        """Revision of the committed list and groups visible to one subscriber.
+
+        Normal writes, including bulk assignment and sync apply, change the
+        version or update timestamp. Targeted diagnostic writes and group moves
+        also participate. Lease renewals and unrelated database writes do not
+        invalidate the list.
+        """
+        allowed = ""
+        params: tuple = ()
+        if visible is not None:
+            allowed = " AND p.id IN (SELECT value FROM json_each(?))"
+            params = (json.dumps(list(visible)),)
+        rows = self._connection.execute(
+            """
+            SELECT p.id, p.row_version, p.updated_at, p.proxy_check, p.last_browser_exit, p.group_id,
+                   g.name, g.description
+            FROM profiles p LEFT JOIN profile_groups g ON p.group_id = g.id
+            WHERE p.deleted_at IS NULL
+            """
+            + allowed
+            + " ORDER BY p.id",
+            params,
+        )
+        profiles = tuple(map(tuple, rows))
+        groups: tuple[tuple, ...] = ()
+        if visible is None:
+            groups = tuple(
+                map(
+                    tuple,
+                    self._connection.execute(
+                        "SELECT id, name, description FROM profile_groups ORDER BY id"
+                    ),
+                )
+            )
+        return profiles, groups
 
     async def count_profiles(self, filters: dict | None = None) -> int:
         predicate, params = self._profile_filters(filters)
@@ -1272,6 +1343,13 @@ class DatabaseManager:
                 # one unreadable value. Losing the dot is the right cost.
                 logger.warning(f"Profile {row['id']}: unreadable proxy check, ignoring ({error})")
 
+        browser_exit = None
+        if row["last_browser_exit"]:
+            try:
+                browser_exit = BrowserExitRecord.model_validate_json(row["last_browser_exit"])
+            except ValidationError:
+                logger.warning(f"Profile {row['id']}: unreadable browser exit measurement")
+
         return Profile(
             id=row["id"],
             name=row["name"],
@@ -1288,6 +1366,8 @@ class DatabaseManager:
             last_used=datetime.fromisoformat(row["last_used"]) if row["last_used"] else None,
             fingerprint=fingerprint,
             proxy_check=stored_check,
+            last_browser_exit=browser_exit,
+            proxy_revision=row["proxy_revision"],
             row_version=row["row_version"],
             deleted_at=datetime.fromisoformat(row["deleted_at"]) if row["deleted_at"] else None,
         )
@@ -1335,6 +1415,9 @@ class StorageManager:
     ) -> None:
         await self.db.set_launch_pin(profile_id, fingerprint, last_used)
 
+    async def set_last_browser_exit(self, profile_id: str, record: BrowserExitRecord) -> None:
+        await self.db.set_last_browser_exit(profile_id, record)
+
     async def delete_profile(self, profile_id: str) -> bool:
         return await self.db.delete_profile(profile_id)
 
@@ -1345,6 +1428,9 @@ class StorageManager:
 
     async def set_profile_trashed(self, profile_id: str, trashed: bool) -> bool:
         return await self.db.set_profile_trashed(profile_id, trashed)
+
+    async def profile_list_state(self, visible: set[str] | None) -> tuple:
+        return await self.db.profile_list_state(visible)
 
     async def count_profiles(self, filters: dict | None = None) -> int:
         return await self.db.count_profiles(filters)

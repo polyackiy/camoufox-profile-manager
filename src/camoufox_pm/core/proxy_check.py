@@ -36,6 +36,7 @@ from camoucore.ip import valid_ipv4, valid_ipv6
 from loguru import logger
 
 from .models import (
+    BrowserExitMeasurement,
     BrowserSettings,
     Level,
     ProxyCheckFinding,
@@ -388,7 +389,9 @@ async def resolve_exit_ip(
         # Registered BEFORE the client: close the pool first, then any stream it
         # never adopted, and finally the optional session-owned SOCKS4 relay.
         stack.push_async_callback(_close_owned_streams, streams)
-        client = await stack.enter_async_context(httpx.AsyncClient(proxy=url, timeout=timeout))
+        client = await stack.enter_async_context(
+            httpx.AsyncClient(proxy=url, timeout=timeout, trust_env=proxy is not None)
+        )
         for endpoint in IP_ENDPOINTS:
             started = time.monotonic()
             try:
@@ -455,7 +458,16 @@ def _readable(error: Exception | None, proxy_type: ProxyType | None = None) -> s
     return "Could not reach the internet through the proxy."
 
 
-async def prepare_proxy_geoip(proxy: ProxyConfig | None, options: dict[str, Any]) -> None:
+async def measure_browser_exit(proxy: ProxyConfig | None) -> BrowserExitMeasurement:
+    ip, _ = await asyncio.wait_for(
+        resolve_exit_ip(proxy, timeout=LAUNCH_TIMEOUT), timeout=LAUNCH_TIMEOUT
+    )
+    return BrowserExitMeasurement(ip=ip, measured_at=datetime.now(timezone.utc))
+
+
+async def prepare_proxy_geoip(
+    proxy: ProxyConfig | None, options: dict[str, Any]
+) -> BrowserExitMeasurement | None:
     """Resolve proxy launches with verified TLS and no SDK cache.
 
     Coordinates intentionally disable SDK geoip; their existing fill path stays
@@ -463,22 +475,23 @@ async def prepare_proxy_geoip(proxy: ProxyConfig | None, options: dict[str, Any]
     before replacing its browser proxy with the session's local relay.
     """
     if proxy is None:
-        return
+        return None
     proxy.validate_authentication()
     if options.get("geoip") is not True:
-        return
+        return None
     try:
-        ip, _ = await asyncio.wait_for(
-            resolve_exit_ip(proxy, timeout=LAUNCH_TIMEOUT), timeout=LAUNCH_TIMEOUT
-        )
+        measurement = await measure_browser_exit(proxy)
     except (ConnectionError, asyncio.TimeoutError):
         raise ConnectionError(
             "Could not resolve the proxy exit address. Check the proxy before launching."
         ) from None
-    options["geoip"] = ip
+    options["geoip"] = measurement.ip
+    return measurement
 
 
-async def fill_what_geoip_would_have(proxy: ProxyConfig | None, options: dict[str, Any]) -> None:
+async def fill_what_geoip_would_have(
+    proxy: ProxyConfig | None, options: dict[str, Any]
+) -> BrowserExitMeasurement | None:
     """Supply the IP-derived values Camoufox skips when geoip is off.
 
     Setting coordinates turns geoip off, because that is the only way Camoufox
@@ -496,27 +509,26 @@ async def fill_what_geoip_would_have(proxy: ProxyConfig | None, options: dict[st
     that fails blocks a proxied launch; direct launches retain their previous behavior.
     """
     if options.get("geoip"):
-        return
+        return None
 
     config = options.setdefault("config", {})
     needs_timezone = "timezone" not in config
     has_webrtc = "webrtc:ipv4" in config or "webrtc:ipv6" in config
     needs_webrtc = not has_webrtc and not options.get("block_webrtc")
     if not needs_timezone and not needs_webrtc:
-        return
+        return None
 
     try:
-        ip, _ = await asyncio.wait_for(
-            resolve_exit_ip(proxy, timeout=LAUNCH_TIMEOUT), timeout=LAUNCH_TIMEOUT
-        )
+        measurement = await measure_browser_exit(proxy)
     except (ConnectionError, asyncio.TimeoutError) as exc:
         if proxy is not None:
             raise ConnectionError(
                 "Could not resolve the proxy exit address. Check the proxy before launching."
             ) from None
         logger.warning(f"Could not find the exit address, leaving the launch alone: {exc}")
-        return
+        return None
 
+    ip = measurement.ip
     if needs_webrtc:
         if valid_ipv4(ip):
             config["webrtc:ipv4"] = ip
@@ -526,7 +538,7 @@ async def fill_what_geoip_would_have(proxy: ProxyConfig | None, options: dict[st
         else:
             config["webrtc:ipv6"] = ip
     if not needs_timezone:
-        return
+        return measurement
 
     try:
         location = await asyncio.to_thread(locate, ip)
@@ -536,11 +548,12 @@ async def fill_what_geoip_would_have(proxy: ProxyConfig | None, options: dict[st
                 "Could not place the proxy exit address. Install browser location resources before launching."
             ) from None
         logger.warning(f"Could not place {ip}, leaving the timezone alone: {exc}")
-        return
+        return measurement
 
     if location.timezone:
         config["timezone"] = location.timezone
         logger.info(f"Timezone {location.timezone} taken from the exit address {ip}")
+    return measurement
 
 
 async def check(

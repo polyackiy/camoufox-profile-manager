@@ -13,7 +13,7 @@ looked different.
 """
 
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
@@ -23,6 +23,9 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from camoufox_pm.core.database import StaleWriteError
 from camoufox_pm.core.leases import ProfileLocked
+
+if TYPE_CHECKING:
+    from camoufox_pm.core.browser_session import BrowserLaunchBlocked
 
 # Codes are keyed by status so a plain HTTPException still yields a stable,
 # machine-readable code without every raise site naming one.
@@ -76,6 +79,21 @@ class BrowserCloseError(ApiError):
         super().__init__(500, self.public_message, code="browser_exit_unconfirmed")
 
 
+class BrowserLaunchRefusal(ApiError):
+    """Fixed launch-block diagnostics are safe for any authorized profile user."""
+
+    def __init__(self, error: "BrowserLaunchBlocked") -> None:
+        from camoufox_pm.core.browser_session import BROWSER_LAUNCH_BLOCK_MESSAGES
+
+        self.public_message = BROWSER_LAUNCH_BLOCK_MESSAGES[error.reason]
+        code = (
+            "browser_launch_blocked_by_smart_app_control"
+            if error.reason == "smart_app_control"
+            else "browser_launch_blocked_by_windows_policy"
+        )
+        super().__init__(500, self.public_message, code=code)
+
+
 def _payload(code: str, message: str, details: Sequence[Any] | None = None) -> dict[str, Any]:
     return {
         "error": {"code": code, "message": message, "details": jsonable_encoder(details)},
@@ -95,7 +113,7 @@ def install_error_handlers(app: FastAPI) -> None:
         if exc.status_code >= 500 and principal is not None and principal.role != "administrator":
             message = (
                 exc.public_message
-                if type(exc) is BrowserCloseError
+                if type(exc) is BrowserCloseError or type(exc) is BrowserLaunchRefusal
                 else "Operation failed. Ask an administrator to inspect the server log."
             )
             details = None

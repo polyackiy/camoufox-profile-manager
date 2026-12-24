@@ -19,9 +19,11 @@ The archive is not encrypted. It contains session cookies and the proxy
 password, so it is exactly as sensitive as the account it belongs to.
 """
 
+import hashlib
 import json
 import zipfile
-from pathlib import Path, PurePosixPath
+from collections.abc import Iterator
+from pathlib import Path, PurePath, PurePosixPath
 from typing import IO, Any
 
 from loguru import logger
@@ -71,7 +73,7 @@ _DISPOSABLE = frozenset(
 _PROFILE_LOCKS = frozenset({"lock", ".parentlock", "parent.lock"})
 
 
-def _should_skip(relative: Path, *, include_executable_path: bool = False) -> bool:
+def _should_skip(relative: PurePath, *, include_executable_path: bool = False) -> bool:
     """Skip disposable caches and the lock files of a running browser."""
     # Nested extension/site assets may legitimately have cache or lock names.
     return bool(relative.parts) and (
@@ -116,6 +118,32 @@ def _copy_bounded(member: Any, handle: Any, budget: int) -> int:
         handle.write(chunk)
 
 
+def _export_record(profile: Profile, include_executable_path: bool) -> dict[str, Any]:
+    record = profile.model_dump(mode="json")
+    # The id and the on-disk path belong to the instance that exported it; an
+    # import assigns its own.
+    if not include_executable_path:
+        record["browser_settings"].pop("executable_path", None)
+    record.pop("id", None)
+    record.pop("storage_path", None)
+    return record
+
+
+def _export_files(data_dir: Path, include_executable_path: bool) -> Iterator[tuple[Path, Path]]:
+    for path in sorted(data_dir.rglob("*"), key=lambda path: path.as_posix()):
+        relative = path.relative_to(data_dir)
+        # Do not stat/follow/read the Unix Firefox lock symlink. Only
+        # exact root lock artifacts are exempt from symlink rejection.
+        if len(relative.parts) == 1 and relative.name in _PROFILE_LOCKS:
+            continue
+        if path.is_symlink():
+            raise ValueError(f"Cannot archive symbolic link: {path.name}")
+        if path.is_file() and not _should_skip(
+            relative, include_executable_path=include_executable_path
+        ):
+            yield path, relative
+
+
 def export_profile(
     profile: Profile,
     data_dir: Path,
@@ -131,44 +159,27 @@ def export_profile(
         "profile_id": profile.id,
         "profile_name": profile.name,
     }
-    record = profile.model_dump(mode="json")
-    # The id and the on-disk path belong to the instance that exported it; an
-    # import assigns its own.
-    if not include_executable_path:
-        record["browser_settings"].pop("executable_path", None)
-    record.pop("id", None)
-    record.pop("storage_path", None)
 
     written = 0
     with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
         archive.writestr(MANIFEST_NAME, json.dumps(manifest, indent=2))
-        archive.writestr(PROFILE_NAME, json.dumps(record, indent=2))
+        archive.writestr(
+            PROFILE_NAME, json.dumps(_export_record(profile, include_executable_path), indent=2)
+        )
 
-        if data_dir.is_dir():
-            for path in sorted(data_dir.rglob("*")):
-                relative = path.relative_to(data_dir)
-                # Do not stat/follow/read the Unix Firefox lock symlink. Only
-                # exact root lock artifacts are exempt from symlink rejection.
-                if len(relative.parts) == 1 and relative.name in _PROFILE_LOCKS:
-                    continue
-                if path.is_symlink():
-                    raise ValueError(f"Cannot archive symbolic link: {path.name}")
-                if not path.is_file():
-                    continue
-                if _should_skip(relative, include_executable_path=include_executable_path):
-                    continue
-                try:
-                    entry = DATA_PREFIX + relative.as_posix()
-                    if not include_executable_path and relative.parts == ("compatibility.ini",):
-                        with path.open("rb") as source:
-                            archive.writestr(entry, portable_compatibility_ini(source))
-                    else:
-                        archive.write(path, entry)
-                    written += 1
-                except OSError as exc:  # a file vanished or is locked
-                    if strict:
-                        raise
-                    logger.warning(f"Skipped {relative} while exporting: {exc}")
+        for path, relative in _export_files(data_dir, include_executable_path):
+            try:
+                entry = DATA_PREFIX + relative.as_posix()
+                if not include_executable_path and relative.parts == ("compatibility.ini",):
+                    with path.open("rb") as source:
+                        archive.writestr(entry, portable_compatibility_ini(source))
+                else:
+                    archive.write(path, entry)
+                written += 1
+            except OSError as exc:  # a file vanished or is locked
+                if strict:
+                    raise
+                logger.warning(f"Skipped {relative} while exporting: {exc}")
 
     logger.info(f"Exported profile {profile.id} with {written} data files")
     return destination
@@ -177,21 +188,133 @@ def export_profile(
 def read_archive(source: Path) -> dict[str, Any]:
     """Return the profile record from an archive, validating its shape."""
     with zipfile.ZipFile(source) as archive:
-        names = set(archive.namelist())
-        if MANIFEST_NAME not in names or PROFILE_NAME not in names:
-            raise ValueError("Not a Camoufox profile archive")
+        _, record = _read_metadata(archive)
+        return record
 
+
+def _read_metadata(archive: zipfile.ZipFile) -> tuple[dict, dict]:
+    try:
         for name in (MANIFEST_NAME, PROFILE_NAME):
             if archive.getinfo(name).file_size > _MAX_METADATA_BYTES:
                 raise ValueError(f"Archive entry {name} is implausibly large")
+    except KeyError as exc:
+        raise ValueError("Not a Camoufox profile archive") from exc
 
-        manifest = json.loads(archive.read(MANIFEST_NAME))
-        version = manifest.get("format_version")
-        if version != FORMAT_VERSION:
-            raise ValueError(
-                f"Unsupported archive format {version}; this build reads version {FORMAT_VERSION}"
-            )
-        return json.loads(archive.read(PROFILE_NAME))
+    manifest = json.loads(archive.read(MANIFEST_NAME))
+    record = json.loads(archive.read(PROFILE_NAME))
+    if not isinstance(manifest, dict) or not isinstance(record, dict):
+        raise ValueError("Invalid profile archive metadata")
+    version = manifest.get("format_version")
+    if version != FORMAT_VERSION:
+        raise ValueError(
+            f"Unsupported archive format {version}; this build reads version {FORMAT_VERSION}"
+        )
+    return manifest, record
+
+
+def _validate_data_name(relative: str) -> None:
+    if (
+        "\\" in relative
+        or ":" in relative
+        or any(ord(char) < 32 for char in relative)
+        or any(
+            not portable_component(part)
+            for part in PurePosixPath(relative).parts
+            if part not in {"..", "/"}
+        )
+    ):
+        raise ValueError("Profile archive contains an unsafe file name")
+
+
+def _restorable_settings(record: dict) -> bytes:
+    # Import replaces these fields, and saving the restored row stamps updated_at.
+    # Keep every other field that the model restores, including last_used.
+    settings = Profile(**{**record, "name": record.get("name") or "Imported profile"})
+    settings.browser_settings.executable_path = None
+    return (
+        json.dumps(
+            settings.model_dump(
+                mode="json",
+                exclude={
+                    "id",
+                    "storage_path",
+                    "deleted_at",
+                    "row_version",
+                    "group",
+                    "proxy_check",
+                    "updated_at",
+                },
+            ),
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+        + b"\n"
+    )
+
+
+def _file_digest_entry(relative: str, member: IO[bytes]) -> bytes:
+    digest = hashlib.sha256()
+    if relative == "compatibility.ini":
+        digest.update(portable_compatibility_ini(member))
+    else:
+        while chunk := member.read(1 << 20):
+            digest.update(chunk)
+    return json.dumps([relative, digest.hexdigest()]).encode() + b"\n"
+
+
+def backup_content_digest(profile: Profile, data_dir: Path) -> str:
+    """Hash the files and settings a native backup would restore, without writing a ZIP."""
+    digest = hashlib.sha256(_restorable_settings(_export_record(profile, False)))
+    for path, relative in _export_files(data_dir, False):
+        name = relative.as_posix()
+        _validate_data_name(name)
+        with path.open("rb") as source:
+            digest.update(_file_digest_entry(name, source))
+    return digest.hexdigest()
+
+
+def archived_backup_content_digest(source: Path, profile_id: str) -> str:
+    """Read and validate the actual ZIP members before sharing this archive."""
+    with zipfile.ZipFile(source) as archive:
+        entries = archive.infolist()
+        if len({entry.filename for entry in entries}) != len(entries):
+            raise ValueError("Duplicate profile archive entry")
+        # Native backups use deflate. Stored entries are also portable, but other
+        # methods are unnecessary here and can require optional decompression support.
+        if any(
+            entry.compress_type not in {zipfile.ZIP_DEFLATED, zipfile.ZIP_STORED}
+            for entry in entries
+        ):
+            raise ValueError("Unsupported backup compression")
+        manifest, record = _read_metadata(archive)
+        if manifest.get("profile_id") != profile_id:
+            raise ValueError("Archive belongs to a different profile")
+        files = [entry for entry in entries if entry.filename.startswith(DATA_PREFIX)]
+        if sum(entry.file_size for entry in files) > _MAX_EXTRACTED_BYTES:
+            raise ValueError("Profile archive is larger than the import limit")
+
+        digest = hashlib.sha256(_restorable_settings(record))
+        for entry in sorted(files, key=lambda entry: entry.filename):
+            name = entry.filename[len(DATA_PREFIX) :]
+            _validate_data_name(name)
+            relative = PurePosixPath(name)
+            if (
+                name != relative.as_posix()
+                or not name
+                or relative.is_absolute()
+                or ".." in relative.parts
+            ):
+                raise ValueError("Invalid backup file path")
+            with archive.open(entry) as member:
+                # Read even ignored legacy members to validate their CRCs.
+                content = _file_digest_entry(name, member)
+                if member.tell() != entry.file_size:
+                    raise ValueError("Incomplete backup file")
+            if not _should_skip(relative):
+                digest.update(content)
+        if len(entries) != len(files) + 2:
+            raise ValueError("Unexpected profile archive entry")
+        return digest.hexdigest()
 
 
 def extract_data(source: Path, target_dir: Path, *, include_executable_path: bool = False) -> int:
@@ -219,18 +342,7 @@ def extract_data(source: Path, target_dir: Path, *, include_executable_path: boo
         for name in archive.namelist():
             if not name.startswith(DATA_PREFIX):
                 continue
-            relative = name[len(DATA_PREFIX) :]
-            if (
-                "\\" in relative
-                or ":" in relative
-                or any(ord(char) < 32 for char in relative)
-                or any(
-                    not portable_component(part)
-                    for part in PurePosixPath(relative).parts
-                    if part not in {"..", "/"}
-                )
-            ):
-                raise ValueError("Profile archive contains an unsafe file name")
+            _validate_data_name(name[len(DATA_PREFIX) :])
 
         budget = _MAX_EXTRACTED_BYTES
         for name in archive.namelist():

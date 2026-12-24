@@ -6,7 +6,13 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from camoufox_pm.core.models import Profile, ProfileStatus, ProfileTags, ProxyCheckRecord
+from camoufox_pm.core.models import (
+    BrowserExitMeasurement,
+    Profile,
+    ProfileStatus,
+    ProfileTags,
+    ProxyCheckRecord,
+)
 from camoufox_pm.core.proxy_check import Level, ProxyCheckResult
 
 
@@ -135,6 +141,10 @@ class ProfileUpdateRequest(BaseModel):
     )
 
 
+class BrowserExitResponse(BrowserExitMeasurement):
+    previous_proxy: bool
+
+
 class ProfileResponse(BaseModel):
     """Profile data returned by the API."""
 
@@ -168,6 +178,10 @@ class ProfileResponse(BaseModel):
             "The last answer this profile's proxy gave, or null if it has not been "
             "checked since the proxy was last changed. Only a check writes it."
         ),
+    )
+    last_browser_exit: BrowserExitResponse | None = Field(
+        None,
+        description="Exit IP measured during the last successful launch with an IP measurement.",
     )
     row_version: int = Field(
         0,
@@ -210,6 +224,16 @@ class ProfileResponse(BaseModel):
             # Legacy proxy servers can contain URL userinfo as well.
             if "@" in proxy_config.get("server", ""):
                 proxy_config["server"] = proxy_config["server"].rsplit("@", 1)[1]
+        measurement = profile.last_browser_exit
+        last_browser_exit = (
+            BrowserExitResponse(
+                ip=measurement.ip,
+                measured_at=measurement.measured_at,
+                previous_proxy=measurement.proxy_revision != profile.proxy_revision,
+            )
+            if measurement
+            else None
+        )
         return cls(
             id=profile.id,
             name=profile.name,
@@ -240,6 +264,7 @@ class ProfileResponse(BaseModel):
                     }
                 )
             ),
+            last_browser_exit=last_browser_exit,
             row_version=profile.row_version,
         )
 

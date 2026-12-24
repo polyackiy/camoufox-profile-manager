@@ -136,12 +136,13 @@ interface Props {
   open: boolean
   /** null = create a new profile. */
   profile: Profile | null
+  currentProfile: Profile | null
   groups: Group[]
   onClose: () => void
   onSaved: () => void
 }
 
-export function ProfileForm({ open, profile, groups, onClose, onSaved }: Props) {
+export function ProfileForm({ open, profile, currentProfile, groups, onClose, onSaved }: Props) {
   const { t, locale } = useI18n()
   const isEdit = profile !== null
   const { canManageAccess } = useAuth()
@@ -166,6 +167,8 @@ export function ProfileForm({ open, profile, groups, onClose, onSaved }: Props) 
   // somebody else made in the meantime is refused instead of being overwritten,
   // and moved on after a refused save so a deliberate second Save can proceed.
   const [baseVersion, setBaseVersion] = useState(0)
+  const unavailable = isEdit && (!currentProfile || !(currentProfile.permissions?.edit ?? canManageAccess))
+  const conflict = currentProfile && currentProfile.row_version > baseVersion
   const toast = useToast()
 
   useEffect(() => {
@@ -281,6 +284,7 @@ export function ProfileForm({ open, profile, groups, onClose, onSaved }: Props) 
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault()
+    if (unavailable) return
     if (!form.name.trim()) {
       toast('error', t('Name is required'))
       return
@@ -370,7 +374,7 @@ export function ProfileForm({ open, profile, groups, onClose, onSaved }: Props) 
   }
 
   async function handleRefreshBrowser() {
-    if (!profile) return
+    if (!profile || unavailable) return
     setRefreshingBrowser(true)
     try {
       const updated = await profilesAPI.refreshBrowserVersion(profile.id)
@@ -395,7 +399,7 @@ export function ProfileForm({ open, profile, groups, onClose, onSaved }: Props) 
    * user has just resolved away from.
    */
   async function handleReconcileOs(keepMachine: boolean) {
-    if (!profile) return
+    if (!profile || unavailable) return
     setReconciling(true)
     try {
       const updated = await profilesAPI.reconcileOs(profile.id, keepMachine)
@@ -419,7 +423,7 @@ export function ProfileForm({ open, profile, groups, onClose, onSaved }: Props) 
   }
 
   async function handleClearGeography() {
-    if (!profile) return
+    if (!profile || unavailable) return
     setClearingGeography(true)
     try {
       await profilesAPI.clearGeography([profile.id])
@@ -435,7 +439,7 @@ export function ProfileForm({ open, profile, groups, onClose, onSaved }: Props) 
   }
 
   async function handleRegenerate() {
-    if (!profile) return
+    if (!profile || unavailable) return
     setRegenerating(true)
     try {
       const updated = await profilesAPI.resetFingerprint(profile.id)
@@ -468,7 +472,7 @@ export function ProfileForm({ open, profile, groups, onClose, onSaved }: Props) 
               type="button"
               className="btn btn-default mr-auto"
               onClick={handleRegenerate}
-              disabled={regenerating}
+              disabled={regenerating || unavailable}
             >
               <RefreshCw size={13} className={regenerating ? 'animate-spin' : ''} />
               {t('Regenerate fingerprint')}
@@ -477,7 +481,7 @@ export function ProfileForm({ open, profile, groups, onClose, onSaved }: Props) 
           <button type="button" className="btn btn-default" onClick={onClose}>
             {t('Cancel')}
           </button>
-          <button type="submit" form="profile-form" className="btn btn-primary" disabled={saving || !!authenticationError}>
+          <button type="submit" form="profile-form" className="btn btn-primary" disabled={saving || unavailable || !!authenticationError}>
             {saving && <LoaderCircle size={13} className="animate-spin" />}
             {isEdit ? t('Save changes') : t('Create profile')}
           </button>
@@ -485,6 +489,13 @@ export function ProfileForm({ open, profile, groups, onClose, onSaved }: Props) 
       }
     >
       <form id="profile-form" onSubmit={handleSubmit} className="flex flex-col gap-5">
+        {(unavailable || conflict) && (
+          <p role="alert" className="rounded border border-line p-3 text-warning">
+            {unavailable
+              ? t('This profile is no longer available for editing. Your draft is still open.')
+              : t('Someone else changed this profile. Your draft is still open.')}
+          </p>
+        )}
         <Section title={t('Identity')}>
           <div className="col-span-2">
             <label className="field-label" htmlFor="pf-name">

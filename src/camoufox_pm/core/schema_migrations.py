@@ -7,7 +7,7 @@ New versions must add an explicit numbered migration before increasing CURRENT.
 
 import sqlite3
 
-CURRENT_SCHEMA = 5
+CURRENT_SCHEMA = 6
 
 
 def check_schema(connection: sqlite3.Connection) -> int:
@@ -99,3 +99,15 @@ def complete_migration(connection: sqlite3.Connection) -> None:
                 "CREATE TABLE IF NOT EXISTS workflow_receipts (id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE)"
             )
             connection.execute("PRAGMA user_version = 5")
+
+    if current < 6:
+        with connection:
+            connection.execute("BEGIN IMMEDIATE")
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(profiles)")}
+            if "last_browser_exit" not in columns:
+                connection.execute("ALTER TABLE profiles ADD COLUMN last_browser_exit TEXT")
+            if "proxy_revision" not in columns:
+                connection.execute(
+                    "ALTER TABLE profiles ADD COLUMN proxy_revision INTEGER NOT NULL DEFAULT 0"
+                )
+            connection.execute("PRAGMA user_version = 6")

@@ -28,6 +28,7 @@ from camoufox_pm.api.routes import (
     cookies,
     extensions,
     groups,
+    profile_events,
     profiles,
     proxies,
     recovery,
@@ -176,6 +177,7 @@ app = FastAPI(
     lifespan=lifespan,
     responses={"4XX": {"model": ErrorResponse}, "5XX": {"model": ErrorResponse}},
 )
+app.state.maintenance_gate = maintenance_gate
 install_error_handlers(app)
 
 app.add_middleware(
@@ -217,6 +219,12 @@ for _prefix, _in_schema in (("/api/v1", True), ("/api", False)):
         prefix=_prefix,
         tags=["Access"],
         dependencies=protected,
+        include_in_schema=_in_schema,
+    )
+    app.include_router(
+        profile_events.router,
+        prefix=_prefix,
+        tags=["Profiles"],
         include_in_schema=_in_schema,
     )
     app.include_router(
