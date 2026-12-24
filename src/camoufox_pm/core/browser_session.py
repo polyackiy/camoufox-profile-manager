@@ -29,8 +29,10 @@ import psutil
 from loguru import logger
 
 from ..config import get_settings
+from . import proxy_check
 from .action_sync import ActionRun, ActionSync, CaptureInput
 from .browser_downloads import DownloadSaver
+from .models import BrowserExitMeasurement
 from .renderer_probe import configure_renderer_probe
 from .socks_relay import SocksRelay
 
@@ -378,6 +380,7 @@ class BrowserSession:
         process_id: int | None = None,
         socks_relay: SocksRelay | None = None,
     ):
+        self.exit_measurement: BrowserExitMeasurement | None = None
         self.profile_id = profile_id
         self.camoufox = camoufox  # AsyncCamoufox context manager instance
         self.process_id = process_id
@@ -607,11 +610,21 @@ class BrowserSessionManager:
         camoufox = None
         cookie_directory: Path | None = None
         pending_cookies = None
+        exit_measurement = None
         try:
             try:
                 options = _browser_launch_options(launch_options)
                 proxy = options.get("proxy") or {}
                 server = proxy.get("server", "")
+                if not proxy and options.get("geoip") is True and not options.get("from_options"):
+                    # Resolve the direct IP once and pass it to the SDK for
+                    # GeoIP, just as a proxied launch does. Keep the SDK's
+                    # fallback if the manager cannot obtain a fresh answer.
+                    try:
+                        exit_measurement = await proxy_check.measure_browser_exit(None)
+                        options["geoip"] = exit_measurement.ip
+                    except (ConnectionError, asyncio.TimeoutError):
+                        pass
                 proxy_auth = options.pop("proxy_auth", "relay")
                 auth_script = None
                 auth_socks5 = server.startswith("socks5://") and (
@@ -673,6 +686,7 @@ class BrowserSessionManager:
             # Expose the ready Playwright context; automation never reaches into
             # AsyncCamoufox internals or passes destination URLs at startup.
             session.context = browser
+            session.exit_measurement = exit_measurement
             if self._downloads_dir is not None or (
                 self._desktop_downloads and not options.get("headless")
             ):

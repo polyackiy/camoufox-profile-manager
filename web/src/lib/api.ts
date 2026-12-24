@@ -95,6 +95,7 @@ export interface Profile {
    * Bumped by every save. Sent back with an edit so that a save someone else
    * landed in the meantime is refused rather than silently overwritten.
    */
+  last_browser_exit?: { ip: string; measured_at: string; previous_proxy: boolean } | null
   row_version: number
 }
 
@@ -216,6 +217,84 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   }
   if (response.status === 204) return undefined as T
   return response.json() as Promise<T>
+}
+
+/** Read SSE with the same header and cookie authentication as the list API. */
+export function subscribeToProfileList(onInvalidate: (role: string) => void): () => void {
+  let stopped = false
+  let connection: AbortController | undefined
+  let retry: ReturnType<typeof setTimeout> | undefined
+  let delay = 1000
+
+  async function connect() {
+    const controller = new AbortController()
+    connection = controller
+    // A half-open TCP connection can stop delivering without rejecting fetch.
+    const abort = () => controller.abort()
+    let timeout = setTimeout(abort, 15000)
+    try {
+      const response = await fetch(`${API_BASE_URL}${API_PREFIX}/profiles/events`, {
+        headers: { ...authHeaders(), Accept: 'text/event-stream' },
+        signal: controller.signal,
+        cache: 'no-store',
+      })
+      if (stopped || response.status === 204) return
+      if (response.status === 401 || response.status === 403) {
+        notifyAccessDenied(response.status)
+        return
+      }
+      if (!response.ok || !response.body || !response.headers.get('Content-Type')?.startsWith('text/event-stream')) {
+        await response.body?.cancel()
+        throw new Error('Profile events unavailable')
+      }
+
+      const reader = response.body.getReader()
+      const decoder = new TextDecoder()
+      try {
+        let pending = ''
+        while (!controller.signal.aborted) {
+          const { value, done } = await reader.read()
+          if (done || controller.signal.aborted) break
+          clearTimeout(timeout)
+          timeout = setTimeout(abort, 15000)
+          pending += decoder.decode(value, { stream: true })
+          // The server emits LF-delimited frames. A read may split any frame
+          // or contain several heartbeats and invalidations at once.
+          let boundary: number
+          while ((boundary = pending.indexOf('\n\n')) !== -1) {
+            const frame = pending.slice(0, boundary)
+            pending = pending.slice(boundary + 2)
+            if (frame.startsWith('event: denied\n')) {
+              notifyAccessDenied(401)
+              return
+            }
+            if (frame.startsWith('event: invalidate\ndata: ')) {
+              delay = 1000
+              onInvalidate(frame.slice('event: invalidate\ndata: '.length))
+            }
+          }
+        }
+      } finally {
+        await reader.cancel().catch(() => undefined)
+      }
+    } catch {
+      // Reconnect after transport errors. The first frame invalidates the list
+      // again, covering commits during the disconnect.
+    } finally {
+      clearTimeout(timeout)
+    }
+    if (!stopped) {
+      retry = setTimeout(connect, delay)
+      delay = Math.min(delay * 2, 15000)
+    }
+  }
+
+  void connect()
+  return () => {
+    stopped = true
+    connection?.abort()
+    clearTimeout(retry)
+  }
 }
 
 /** Shared client for feature modules; preserves cookie/key auth and API errors. */
@@ -368,7 +447,7 @@ export const profilesAPI = {
     return body.data
   },
   getProfiles(params: Record<string, unknown> = {}): Promise<ProfilesResponse> {
-    return request<ProfilesResponse>(`${API_PREFIX}/profiles${toQuery(params)}`)
+    return request<ProfilesResponse>(`${API_PREFIX}/profiles${toQuery(params)}`, { cache: 'no-store' })
   },
 
   getProfile(id: string): Promise<Profile> {

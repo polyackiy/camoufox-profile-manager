@@ -12,10 +12,11 @@ interface AuthState {
   username: string | null
   role: 'administrator' | 'operator' | 'viewer' | null
   canManageAccess: boolean
+  revalidate: () => Promise<void>
   logout: () => Promise<void>
 }
 
-const AuthContext = createContext<AuthState>({ username: null, role: null, canManageAccess: false, logout: async () => {} })
+const AuthContext = createContext<AuthState>({ username: null, role: null, canManageAccess: false, revalidate: async () => {}, logout: async () => {} })
 
 export function useAuth(): AuthState {
   return useContext(AuthContext)
@@ -39,6 +40,10 @@ export function LoginGate({ children }: { children: React.ReactNode }) {
       setSession(null)
       setProbeFailed(true)
     }
+  }, [])
+
+  const revalidate = useCallback(async () => {
+    setSession(await authAPI.session())
   }, [])
 
   useEffect(() => {
@@ -72,7 +77,7 @@ export function LoginGate({ children }: { children: React.ReactNode }) {
   if (probeFailed) return <SessionUnavailable onRetry={refresh} />
 
   return (
-    <AuthContext.Provider value={{ username: session?.username ?? null, role: session?.role ?? null, canManageAccess: session?.can_manage_access === true, logout }}>
+    <AuthContext.Provider value={{ username: session?.username ?? null, role: session?.role ?? null, canManageAccess: session?.can_manage_access === true, revalidate, logout }}>
       {children}
     </AuthContext.Provider>
   )

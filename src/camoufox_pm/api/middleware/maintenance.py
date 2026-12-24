@@ -2,6 +2,7 @@
 
 from starlette.responses import JSONResponse
 
+from camoufox_pm.api.routes.profile_events import EVENT_PATH
 from camoufox_pm.core.maintenance import MaintenanceBlocked
 
 
@@ -24,6 +25,11 @@ class MaintenanceMiddleware:
             for suffix in ("", "/cancel", "/apply", "/resume", "/rollback")
         }
         if path in controls or not path.startswith("/api/"):
+            return await self.app(scope, receive, send)
+        if scope["method"] == "GET" and path in {
+            f"{prefix}{EVENT_PATH}" for prefix in ("/api", "/api/v1")
+        }:
+            # This route takes its own short-lived admission for each read.
             return await self.app(scope, receive, send)
         try:
             with self.gate.operation():

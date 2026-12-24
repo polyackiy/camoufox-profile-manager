@@ -122,6 +122,7 @@ def run_desktop(
             server = uvicorn.Server(
                 uvicorn.Config(app, host=host, port=actual_port, log_level="info")
             )
+            app.state.profile_stream_stopping = lambda: server.should_exit
             thread = threading.Thread(
                 target=server.run, kwargs={"sockets": [listener]}, daemon=True
             )
