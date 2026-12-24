@@ -1,7 +1,12 @@
 """Recovery must preserve existing identities and refuse live browser data."""
 
 import asyncio
+import json
+import os
+import random
 import threading
+import uuid
+import zipfile
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -13,6 +18,7 @@ from camoufox_pm.core.cleanup import ProfileCleanupManager
 from camoufox_pm.core.database import StorageManager
 from camoufox_pm.core.leases import ProfileLocked
 from camoufox_pm.core.models import Schedule, ScheduleAction, ScheduleKind
+from camoufox_pm.core.profile_manager import ProfileManager
 from camoufox_pm.core.profile_operations import profile_operation
 from camoufox_pm.core.scheduler import TaskScheduler
 
@@ -159,12 +165,213 @@ async def test_retention_keeps_update_checkpoints_separate_and_backs_up_trash(pr
         "before_update",
         "manual",
     ]
+    assert len(list(backups.directory.glob("*.zip"))) == 1
     assert (await backups.create_due_backups()) == {"backups": [], "skipped": []}
     await profile_manager.delete_profile(profile.id)
     result = await backups.create_backups(reason="before_update")
     assert result["backups"][0]["profile_id"] == profile.id
     restored = await backups.restore_backup(result["backups"][0]["id"])
     assert restored.deleted_at is None
+
+
+async def test_identical_backups_only_write_one_archive(profile_manager, monkeypatch):
+    profile, path = await seeded(profile_manager)
+    # Include nested extension data in the measurement and in the content comparison.
+    extension = path / "browser-extension-data" / "example" / "state.bin"
+    extension.parent.mkdir(parents=True)
+    extension.write_bytes(random.Random(0).randbytes(256 * 1024))
+    backups = ProfileBackupManager(profile_manager)
+    first = (await backups.create_backups([profile.id]))["backups"][0]
+    archive = backups.directory / f"{first['id']}.zip"
+    original_stat = archive.stat()
+
+    def unexpected_export(*args, **kwargs):
+        pytest.fail("An unchanged backup attempted to write a ZIP")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(profile_archive, "export_profile", unexpected_export)
+        # A save and a touch change bookkeeping and mtime while preserving restored content.
+        await profile_manager.storage.save_profile(profile)
+        os.utime(extension, None)
+        for reason in ("manual", "before_update", "before_cookie_replace", "manual"):
+            result = await backups.create_backups([profile.id], reason=reason)
+            assert not result["skipped"] and result["backups"][0]["reason"] == reason
+
+    points = backups.list_backups()
+    assert len({point["id"] for point in points}) == 5
+    assert len({point["created_at"] for point in points}) == 5
+    assert list(backups.directory.glob("*.zip")) == [archive]
+    after = archive.stat()
+    assert (after.st_ino, after.st_mtime_ns, after.st_size) == (
+        original_stat.st_ino,
+        original_stat.st_mtime_ns,
+        original_stat.st_size,
+    )
+    sizes = [item.stat() for item in backups.directory.iterdir()]
+    print(
+        f"Backup disk usage: {len(points)} points, 1 ZIP, {after.st_size} ZIP bytes, "
+        f"{getattr(after, 'st_blocks', 0) * 512} allocated ZIP bytes, "
+        f"{sum(item.st_size for item in sizes)} bytes including metadata, "
+        f"{sum(getattr(item, 'st_blocks', 0) * 512 for item in sizes)} allocated in total"
+    )
+
+    original = extension.read_bytes()
+    timestamps = extension.stat()
+    extension.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+    os.utime(extension, ns=(timestamps.st_atime_ns, timestamps.st_mtime_ns))
+    result = await backups.create_backups([profile.id])
+    assert not result["skipped"]
+    assert len(list(backups.directory.glob("*.zip"))) == 2
+    older = await backups.restore_backup(first["id"])
+    newer = await backups.restore_backup(result["backups"][0]["id"])
+    relative = extension.relative_to(path)
+    assert Path(older.storage_path, relative).read_bytes() == original
+    assert Path(newer.storage_path, relative).read_bytes() == extension.read_bytes()
+
+    profile.notes = "changed settings"
+    await profile_manager.storage.save_profile(profile)
+    changed = (await backups.create_backups([profile.id]))["backups"][0]
+    assert len(list(backups.directory.glob("*.zip"))) == 3
+    assert (await backups.restore_backup(changed["id"])).notes == "changed settings"
+
+
+async def test_legacy_backup_can_be_restored_and_shared(profile_manager, monkeypatch):
+    profile, path = await seeded(profile_manager)
+    backups = ProfileBackupManager(profile_manager)
+    backup_id = uuid.uuid4().hex
+    archive = backups.directory / f"{backup_id}.zip"
+    profile_archive.export_profile(profile, path, archive, strict=True)
+    metadata = {
+        "id": backup_id,
+        "profile_id": profile.id,
+        "profile_name": profile.name,
+        "created_at": "2025-01-01T00:00:00",
+        "reason": "manual",
+        "size_bytes": archive.stat().st_size,
+    }
+    archive.with_suffix(".json").write_text(json.dumps(metadata), encoding="utf-8")
+    restored = await backups.restore_backup(backup_id)
+    assert Path(restored.storage_path, "cookies.sqlite").read_bytes() == b"identity"
+    assert restored.proxy == profile.proxy
+
+    def unexpected_export(*args, **kwargs):
+        pytest.fail("The legacy archive should be reused")
+
+    monkeypatch.setattr(profile_archive, "export_profile", unexpected_export)
+    point = (await backups.create_backups([profile.id], reason="before_update"))["backups"][0]
+    await backups.delete_backup(backup_id)
+    restored = await ProfileBackupManager(profile_manager).restore_backup(point["id"])
+    assert Path(restored.storage_path, "cookies.sqlite").read_bytes() == b"identity"
+    assert list(backups.directory.glob("*.zip")) == [archive]
+
+
+@pytest.mark.parametrize("damage", ["missing", "bad_crc", "bad_zip"])
+async def test_backup_does_not_reuse_invalid_archive(profile_manager, damage):
+    profile, _ = await seeded(profile_manager)
+    backups = ProfileBackupManager(profile_manager)
+    first = (await backups.create_backups())["backups"][0]
+    old = backups.directory / f"{first['id']}.zip"
+    if damage == "missing":
+        old.unlink()
+    elif damage == "bad_zip":
+        old.write_bytes(b"partial ZIP")
+    else:
+        # Preserve readable headers and settings, then corrupt a member's payload.
+        with zipfile.ZipFile(old) as archive:
+            members = {member: archive.read(member) for member in archive.namelist()}
+        with zipfile.ZipFile(old, "w", zipfile.ZIP_STORED) as archive:
+            for name, payload in members.items():
+                archive.writestr(name, payload)
+        old.write_bytes(old.read_bytes().replace(b"identity", b"identitY"))
+        with zipfile.ZipFile(old) as archive:
+            assert archive.testzip() == "data/cookies.sqlite"
+
+    result = await backups.create_backups()
+    assert not result["skipped"]
+    second = result["backups"][0]
+    assert (backups.directory / f"{second['id']}.zip").is_file()
+    restored = await backups.restore_backup(second["id"])
+    assert Path(restored.storage_path, "cookies.sqlite").read_bytes() == b"identity"
+    error = FileNotFoundError if damage == "missing" else ValueError
+    with pytest.raises(error):
+        await backups.restore_backup(first["id"])
+    await backups.delete_backup(first["id"])
+    assert [point["id"] for point in backups.list_backups()] == [second["id"]]
+
+
+async def test_interrupted_publish_discarded_on_next_write(profile_manager):
+    await seeded(profile_manager)
+    backups = ProfileBackupManager(profile_manager)
+    first = (await backups.create_backups())["backups"][0]
+    archive = backups.directory / f"{first['id']}.zip"
+    interrupted = backups.directory / uuid.uuid4().hex
+    interrupted.with_suffix(".pending").write_text("{}", encoding="utf-8")
+    interrupted.with_suffix(".zip").write_bytes(b"unpublished ZIP")
+    partial = (backups.directory / uuid.uuid4().hex).with_suffix(".partial")
+    partial.write_bytes(b"incomplete ZIP")
+
+    assert backups.list_backups() == [first]
+    result = await backups.create_backups(reason="before_update")
+    assert not result["skipped"]
+    assert list(backups.directory.glob("*.zip")) == [archive]
+    assert not interrupted.with_suffix(".pending").exists()
+    assert not partial.exists()
+
+
+async def test_failed_point_publish_preserves_shared_archive(profile_manager, monkeypatch):
+    profile, path = await seeded(profile_manager)
+    backups = ProfileBackupManager(profile_manager)
+    first = (await backups.create_backups())["backups"][0]
+    archive = backups.directory / f"{first['id']}.zip"
+    replace = Path.replace
+
+    def fail_publish(source, destination):
+        if source.suffix == ".pending":
+            raise OSError("could not publish backup metadata")
+        return replace(source, destination)
+
+    monkeypatch.setattr(Path, "replace", fail_publish)
+    for data in (b"identity", b"changed"):
+        (path / "cookies.sqlite").write_bytes(data)
+        result = await backups.create_backups([profile.id])
+        assert not result["backups"] and result["skipped"]
+        assert backups.list_backups() == [first]
+        assert set(backups.directory.iterdir()) == {archive, archive.with_suffix(".json")}
+
+    restored = await backups.restore_backup(first["id"])
+    assert Path(restored.storage_path, "cookies.sqlite").read_bytes() == b"identity"
+
+
+async def test_backup_creation_serializes_across_instances(profile_manager, monkeypatch):
+    profile, _ = await seeded(profile_manager)
+    backups = ProfileBackupManager(profile_manager)
+    storage = StorageManager(str(profile_manager.storage.db.db_path))
+    await storage.initialize()
+    other = ProfileBackupManager(ProfileManager(storage, str(profile_manager.data_dir)))
+    entered, finish = asyncio.Event(), asyncio.Event()
+    write_locked = backups._write_locked_profile
+
+    async def hold(*args):
+        entered.set()
+        await finish.wait()
+        return await write_locked(*args)
+
+    monkeypatch.setattr(backups, "_write_locked_profile", hold)
+    task = asyncio.create_task(backups.create_backups([profile.id]))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        with pytest.raises(ProfileLocked):
+            await other.create_backups([profile.id])
+        finish.set()
+        first = await asyncio.wait_for(task, timeout=5)
+        second = await other.create_backups([profile.id], reason="before_update")
+        assert not first["skipped"] and not second["skipped"]
+        assert len(other.list_backups()) == 2
+        assert len(list(other.directory.glob("*.zip"))) == 1
+    finally:
+        finish.set()
+        await asyncio.gather(task, return_exceptions=True)
+        await storage.close()
 
 
 @pytest.mark.asyncio
@@ -203,18 +410,23 @@ async def test_backup_delete_preserves_profiles_and_serializes_with_restore(prof
     backups = ProfileBackupManager(profile_manager)
     first = (await backups.create_backups())["backups"][0]
     second = (await backups.create_backups())["backups"][0]
+    archive = backups.directory / f"{first['id']}.zip"
     async with backups._exclusive():
         with pytest.raises(ProfileLocked):
             await ProfileBackupManager(profile_manager).delete_backup(first["id"])
     assert len(backups.list_backups()) == 2
     await backups.delete_backup(first["id"])
-    assert not (backups.directory / f"{first['id']}.zip").exists()
+    assert archive.is_file()
     assert not (backups.directory / f"{first['id']}.json").exists()
     assert [item["id"] for item in backups.list_backups()] == [second["id"]]
+    restored = await backups.restore_backup(second["id"])
+    assert Path(restored.storage_path, "cookies.sqlite").read_bytes() == b"identity"
     assert (path / "cookies.sqlite").read_bytes() == b"identity"
     assert await profile_manager.storage.get_profile(profile.id) is not None
     with pytest.raises(FileNotFoundError):
         await backups.delete_backup(first["id"])
+    await backups.delete_backup(second["id"])
+    assert not archive.exists() and backups.list_backups() == []
 
 
 @pytest.mark.asyncio
