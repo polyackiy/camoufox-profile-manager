@@ -248,6 +248,8 @@
   "Profile created": "Профиль создан",
   "Could not update profile": "Не удалось обновить профиль",
   "Could not create profile": "Не удалось создать профиль",
+  "This profile is no longer available for editing. Your draft is still open.": "Этот профиль больше недоступен для редактирования. Ваш черновик остаётся открытым.",
+  "Someone else changed this profile. Your draft is still open.": "Профиль изменён в другом окне или другим пользователем. Ваш черновик остаётся открытым.",
   "Someone else changed this profile": "Профиль изменён другим пользователем",
   "Your edit was not saved. Press Save again to apply your version.": "Изменения не сохранены. Нажмите «Сохранить» ещё раз, чтобы применить вашу версию.",
   "Your edit was not saved. Reopen the profile to see the current values.": "Изменения не сохранены. Откройте профиль заново, чтобы увидеть актуальные значения.",

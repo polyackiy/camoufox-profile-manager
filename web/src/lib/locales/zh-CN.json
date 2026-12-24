@@ -248,6 +248,8 @@
   "Profile created": "配置已创建",
   "Could not update profile": "无法更新配置",
   "Could not create profile": "无法创建配置",
+  "This profile is no longer available for editing. Your draft is still open.": "此配置已无法编辑。您的草稿仍然打开。",
+  "Someone else changed this profile. Your draft is still open.": "此配置已被其他窗口或用户修改。您的草稿仍然打开。",
   "Someone else changed this profile": "其他人已修改此配置",
   "Your edit was not saved. Press Save again to apply your version.": "你的修改尚未保存。再次点击保存可应用你的版本。",
   "Your edit was not saved. Reopen the profile to see the current values.": "你的修改尚未保存。重新打开配置可查看当前内容。",

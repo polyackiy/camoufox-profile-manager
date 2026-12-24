@@ -596,6 +596,43 @@ class DatabaseManager:
         rows = self._connection.execute(query, params).fetchall()
         return [self._row_to_profile(row) for row in rows]
 
+    async def profile_list_state(self, visible: set[str] | None) -> tuple:
+        """Revision of the committed list and groups visible to one subscriber.
+
+        Normal writes, including bulk assignment and sync apply, change the
+        version or update timestamp. Targeted diagnostic writes and group moves
+        also participate. Lease renewals and unrelated database writes do not
+        invalidate the list.
+        """
+        allowed = ""
+        params: tuple = ()
+        if visible is not None:
+            allowed = " AND p.id IN (SELECT value FROM json_each(?))"
+            params = (json.dumps(list(visible)),)
+        rows = self._connection.execute(
+            """
+            SELECT p.id, p.row_version, p.updated_at, p.proxy_check, p.group_id,
+                   g.name, g.description
+            FROM profiles p LEFT JOIN profile_groups g ON p.group_id = g.id
+            WHERE p.deleted_at IS NULL
+            """
+            + allowed
+            + " ORDER BY p.id",
+            params,
+        )
+        profiles = tuple(map(tuple, rows))
+        groups: tuple[tuple, ...] = ()
+        if visible is None:
+            groups = tuple(
+                map(
+                    tuple,
+                    self._connection.execute(
+                        "SELECT id, name, description FROM profile_groups ORDER BY id"
+                    ),
+                )
+            )
+        return profiles, groups
+
     async def count_profiles(self, filters: dict | None = None) -> int:
         predicate, params = self._profile_filters(filters)
         return self._connection.execute(
@@ -1345,6 +1382,9 @@ class StorageManager:
 
     async def set_profile_trashed(self, profile_id: str, trashed: bool) -> bool:
         return await self.db.set_profile_trashed(profile_id, trashed)
+
+    async def profile_list_state(self, visible: set[str] | None) -> tuple:
+        return await self.db.profile_list_state(visible)
 
     async def count_profiles(self, filters: dict | None = None) -> int:
         return await self.db.count_profiles(filters)

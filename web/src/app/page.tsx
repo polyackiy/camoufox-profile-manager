@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown,
   ArrowUp,
@@ -52,6 +52,7 @@ import {
   OS_LABELS,
   profilesAPI,
   readProxyCheck,
+  subscribeToProfileList,
   type Group,
   type Profile,
   type ProfileViewConfig,
@@ -71,7 +72,7 @@ const COLUMNS: { key: SortKey; label: string; className?: string }[] = [
 
 export default function ProfilesPage() {
   const { t, locale } = useI18n()
-  const { canManageAccess, role } = useAuth()
+  const { canManageAccess, role, revalidate: revalidateAuth } = useAuth()
   const can = (profile: Profile, permission: 'view' | 'edit' | 'launch' | 'export') => canManageAccess || profile.permissions?.[permission] === true
   const [syncFor, setSyncFor] = useState<Profile | 'available' | null>(null)
   const [syncBindings, setSyncBindings] = useState<ProfileSyncBinding[]>([])
@@ -80,6 +81,7 @@ export default function ProfilesPage() {
   const [running, setRunning] = useState<Set<string>>(new Set())
   const [busy, setBusy] = useState<Set<string>>(new Set())
   const [loading, setLoading] = useState(true)
+  const [listLoaded, setListLoaded] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const [search, setSearch] = useState('')
@@ -116,64 +118,120 @@ export default function ProfilesPage() {
   const importRef = useRef<HTMLInputElement>(null)
   const archiveRef = useRef<HTMLInputElement>(null)
 
-  const loadProfiles = useCallback(async () => {
-    try {
-      setError(null)
-      // The API paginates; pull every page so sorting and search stay client-side
-      // and instant. Guarded so a bad has_next can never spin forever.
-      const collected: Profile[] = []
-      for (let pageNumber = 1; pageNumber <= 200; pageNumber += 1) {
-        const response = await profilesAPI.getProfiles({ page: pageNumber, per_page: 100 })
-        collected.push(...response.profiles)
-        if (!response.has_next) break
-        if (pageNumber === 200) throw new Error('The profile collection is too large to load completely. No partial filter results are shown.')
-      }
-      setProfiles(collected)
-      if (canManageAccess) {
-        try { const result = await profileSyncAPI.list(); if (!Array.isArray(result.profiles)) throw new Error('Invalid sync status'); setSyncBindings(result.profiles) }
-        catch { setSyncBindings(current => current.map(binding => ({ ...binding, phase: 'unknown' }))) }
-      }
-    } catch (err) {
-      setProfiles([])
-      setSelected(new Set())
-      setEditing(null)
-      setFormOpen(false)
-      setBatch(null)
-      setError(String(err instanceof Error ? err.message : err))
-    } finally {
-      setLoading(false)
+  const tableRef = useRef<HTMLTableElement>(null)
+  const focusedRowControl = useRef<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    const control = focusedRowControl.current
+    focusedRowControl.current = null
+    if (control?.isConnected && document.activeElement === document.body) {
+      control.focus({ preventScroll: true })
     }
+  }, [profiles])
+
+  const profileLoad = useRef<{ revision: number; pending?: Promise<void> }>({ revision: 0 })
+  const loadProfiles = useCallback(() => {
+    const load = profileLoad.current
+    load.revision += 1
+    if (load.pending) return load.pending
+
+    async function run() {
+      let revision
+      do {
+        revision = load.revision
+        try {
+          // Search, sort and pagination run over the complete visible collection.
+          const collected: Profile[] = []
+          for (let pageNumber = 1; pageNumber <= 200; pageNumber += 1) {
+            const response = await profilesAPI.getProfiles({ page: pageNumber, per_page: 100 })
+            collected.push(...response.profiles)
+            if (revision !== load.revision || !response.has_next) break
+            if (pageNumber === 200) throw new Error('The profile collection is too large to load completely. No partial filter results are shown.')
+          }
+          if (revision !== load.revision) continue
+
+          const focused = document.activeElement
+          if (focused instanceof HTMLElement && tableRef.current?.contains(focused)) {
+            focusedRowControl.current = focused
+          }
+          setProfiles(collected)
+          setListLoaded(true)
+          const editable = new Set(collected.filter(row => row.permissions?.edit ?? canManageAccess).map(row => row.id))
+          setSelected(current => {
+            const next = new Set([...current].filter(id => editable.has(id)))
+            return next.size === current.size ? current : next
+          })
+          setError(null)
+          setLoading(false)
+
+          if (canManageAccess) {
+            try {
+              const result = await profileSyncAPI.list()
+              if (!Array.isArray(result.profiles)) throw new Error('Invalid sync status')
+              setSyncBindings(result.profiles)
+            } catch {
+              setSyncBindings(current => current.map(binding => ({ ...binding, phase: 'unknown' })))
+            }
+          }
+        } catch (err) {
+          // Keep the mounted list and editor on a transient background failure.
+          if (revision === load.revision) {
+            setError(String(err instanceof Error ? err.message : err))
+            setLoading(false)
+          }
+        }
+      } while (revision !== load.revision)
+    }
+
+    load.pending = run().finally(() => { load.pending = undefined })
+    return load.pending
   }, [canManageAccess])
 
+  const runningRequest = useRef(0)
   const loadRunning = useCallback(async () => {
+    const request = ++runningRequest.current
     try {
       const response = await browsersAPI.active()
-      setRunning(new Set(response.active_browsers.map((browser) => browser.profile_id)))
+      if (request === runningRequest.current) {
+        setRunning(new Set(response.active_browsers.map((browser) => browser.profile_id)))
+      }
     } catch {
       // The poll is best-effort; a transient failure must not surface as an error.
     }
   }, [])
 
+  const groupsRequest = useRef(0)
   const loadGroups = useCallback(async () => {
+    const request = ++groupsRequest.current
     try {
       const response = await groupsAPI.list()
-      setGroups(response.groups)
+      if (request === groupsRequest.current) setGroups(response.groups)
     } catch {
       // Groups are optional context for the table and the form.
     }
   }, [])
 
   useEffect(() => {
-    // loadProfiles clears the previous error synchronously before awaiting,
-    // which is the one render the rule objects to and is what makes a reload
-    // stop showing a stale failure.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     loadProfiles()
+    // Load groups independently so a slow request cannot hold the table.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     loadGroups()
     loadRunning()
     const timer = setInterval(loadRunning, 5000)
     return () => clearInterval(timer)
   }, [loadProfiles, loadGroups, loadRunning])
+
+  useEffect(() => {
+    if (!role) return
+    return subscribeToProfileList(nextRole => {
+      if (nextRole !== role) {
+        void revalidateAuth().catch(() => undefined)
+        return
+      }
+      void loadProfiles()
+      void loadGroups()
+      void loadRunning()
+    })
+  }, [role, revalidateAuth, loadProfiles, loadGroups, loadRunning])
 
   useEffect(() => {
     // Close on any click that is not on a trigger or inside an open menu.
@@ -723,9 +781,9 @@ export default function ProfilesPage() {
         </div>
       )}
 
-      {canManageAccess && !loading && !error && <BrowserSetup firstProfile={profiles.length === 0} onCreate={() => { setEditing(null); setFormOpen(true) }} />}
+      {canManageAccess && listLoaded && <BrowserSetup firstProfile={profiles.length === 0} onCreate={() => { setEditing(null); setFormOpen(true) }} />}
 
-      {error ? (
+      {error && !listLoaded ? (
         <EmptyState
           icon={<Users size={18} />}
           title={t('Cannot reach the API')}
@@ -773,7 +831,7 @@ export default function ProfilesPage() {
           }
         />
       ) : (
-        <table className="w-full border-collapse">
+        <table ref={tableRef} className="w-full border-collapse">
           <thead>
             <tr className="border-b border-line text-left text-[11px] uppercase tracking-[0.05em] text-ink-faint">
               <th className="w-9 py-2 pl-5">
@@ -1029,6 +1087,7 @@ export default function ProfilesPage() {
       <ProfileForm
         open={formOpen}
         profile={editing}
+        currentProfile={editing ? profiles.find(row => row.id === editing.id) ?? null : null}
         groups={groups}
         onClose={() => setFormOpen(false)}
         onSaved={loadProfiles}
