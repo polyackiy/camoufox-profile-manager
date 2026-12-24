@@ -1128,6 +1128,9 @@ class ProfileManager:
 
             if profile.browser_settings.proxy_auth == "native":
                 options["proxy_auth"] = "native"
+            options.pop("stripe_checkout_domain", None)
+            if profile.browser_settings.stripe_checkout_domain:
+                options["stripe_checkout_domain"] = profile.browser_settings.stripe_checkout_domain
             if capture_launch is not None:
                 # The native capability goes only to the explicit browser
                 # launch. Keep it out of fingerprint generation and receipts.

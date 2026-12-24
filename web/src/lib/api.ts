@@ -38,6 +38,7 @@ export interface BrowserSettings {
   webrtc_mode?: string
   /** Keep the canvas reproducible across launches, at the cost of cross-site unlinkability. */
   stable_canvas?: boolean
+  stripe_checkout_domain?: string | null
   canvas_noise?: boolean
   webgl_noise?: boolean
   audio_noise?: boolean

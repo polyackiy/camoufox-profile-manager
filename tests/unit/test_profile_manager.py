@@ -211,6 +211,22 @@ async def test_a_window_size_is_passed_as_the_pair_camoufox_expects(profile_mana
 
 
 @pytest.mark.asyncio
+async def test_stripe_checkout_is_forwarded_only_for_the_configured_profile(
+    profile_manager, launches
+):
+    checkout = await profile_manager.create_profile(
+        name="checkout", browser_settings={"stripe_checkout_domain": "pay.example.com"}
+    )
+    standard = await profile_manager.create_profile(name="standard")
+
+    await profile_manager.launch_browser(checkout.id)
+    await profile_manager.launch_browser(standard.id)
+
+    assert launches[0]["stripe_checkout_domain"] == "pay.example.com"
+    assert "stripe_checkout_domain" not in launches[1]
+
+
+@pytest.mark.asyncio
 async def test_an_unreadable_window_size_is_ignored_rather_than_failing_the_launch(
     profile_manager, launches
 ):

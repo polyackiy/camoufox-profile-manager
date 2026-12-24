@@ -295,6 +295,8 @@
   "Forward": "Передавать",
   "Disable WebRTC": "Отключить WebRTC",
   "Randomised each session (default)": "Рандомизация для каждого сеанса (по умолчанию)",
+  "Stripe checkout domain": "Домен оплаты Stripe",
+  "Add an exception for Stripe requests and Firefox tracking protection on this checkout site. Leave blank for standard protection. Changes apply when the profile restarts.": "Добавляет исключение для запросов Stripe и защиты Firefox от слежения на сайте оплаты. Оставьте поле пустым для стандартной защиты. Изменения вступят в силу после перезапуска профиля.",
   "Native canvas (no randomisation)": "Нативный canvas (без рандомизации)",
   "Disables canvas noise across sessions and sites. Sites can link this profile; browser, font and system rendering changes may still change its canvas.": "Отключает шум canvas между сеансами и сайтами. Сайты могут связать этот профиль; обновление браузера, шрифтов или системы по-прежнему может изменить canvas.",
   "A site sees a different canvas each session, and a different one per site. Safer against tracking, but a long-lived account looks like new hardware every visit.": "Каждый сеанс и каждый сайт получают свой canvas. Это снижает отслеживание, но для постоянного аккаунта устройство при каждом посещении выглядит новым.",

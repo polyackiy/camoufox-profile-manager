@@ -41,6 +41,7 @@ interface FormState {
   windowHeight: string
   webrtcMode: string
   stableCanvas: boolean
+  stripeCheckoutDomain: string
   geoMode: 'auto' | 'manual'
   latitude: string
   longitude: string
@@ -67,6 +68,7 @@ const EMPTY: FormState = {
   windowHeight: '720',
   webrtcMode: 'replace',
   stableCanvas: false,
+  stripeCheckoutDomain: '',
   geoMode: 'auto',
   latitude: '',
   longitude: '',
@@ -99,6 +101,7 @@ function fromProfile(profile: Profile): FormState {
     windowHeight: String(bs.window_height ?? 720),
     webrtcMode: bs.webrtc_mode ?? 'replace',
     stableCanvas: bs.stable_canvas ?? false,
+    stripeCheckoutDomain: bs.stripe_checkout_domain ?? '',
     geoMode: lat != null && lon != null ? 'manual' : 'auto',
     latitude: lat != null ? String(lat) : '',
     longitude: lon != null ? String(lon) : '',
@@ -221,6 +224,7 @@ export function ProfileForm({ open, profile, groups, onClose, onSaved }: Props) 
       window_height: Number(form.windowHeight) || 720,
       webrtc_mode: form.webrtcMode,
       stable_canvas: form.stableCanvas,
+      stripe_checkout_domain: form.stripeCheckoutDomain.trim() || null,
       // Always explicit: "from the proxy IP" must clear any stored coordinates,
       // otherwise geoip stays disabled and the old position keeps applying.
       geolocation:
@@ -823,6 +827,25 @@ export function ProfileForm({ open, profile, groups, onClose, onSaved }: Props) 
               {form.stableCanvas
                 ? t('Disables canvas noise across sessions and sites. Sites can link this profile; browser, font and system rendering changes may still change its canvas.')
                 : t('A site sees a different canvas each session, and a different one per site. Safer against tracking, but a long-lived account looks like new hardware every visit.')}
+            </p>
+          </div>
+
+          <div className="col-span-2">
+            <label className="field-label" htmlFor="pf-stripe-checkout">
+              {t('Stripe checkout domain')}
+            </label>
+            <input
+              id="pf-stripe-checkout"
+              className="field"
+              value={form.stripeCheckoutDomain}
+              onChange={(e) => set('stripeCheckoutDomain', e.target.value)}
+              placeholder="checkout.example.com"
+              spellCheck={false}
+              autoCapitalize="none"
+              aria-describedby="pf-stripe-checkout-help"
+            />
+            <p id="pf-stripe-checkout-help" className="mt-1.5 text-ink-faint">
+              {t('Add an exception for Stripe requests and Firefox tracking protection on this checkout site. Leave blank for standard protection. Changes apply when the profile restarts.')}
             </p>
           </div>
 
