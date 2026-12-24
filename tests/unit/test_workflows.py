@@ -582,7 +582,8 @@ async def test_cancelled_wait_is_not_reported_as_completed(runtime):
 
 
 async def test_launch_deadline_preserves_task_admission_and_releases_failed_lease(runtime):
-    runtime.engine.launch_timeout = 0.01
+    # Allow time for the real SQLite lease and profile reads before the fake launch stalls.
+    runtime.engine.launch_timeout = 0.5
     runtime.hold_launch.clear()
     value = await definition(runtime)
     run, request = await start(runtime, value)
