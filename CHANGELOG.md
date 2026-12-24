@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Add an optional Stripe checkout domain to profile settings. The exception applies when that profile restarts.
+
 ### Fixed
 
 - Add a base-language fallback when launching a profile with one regional language, for example `en-US` → `en-US,en`.

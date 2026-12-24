@@ -35,6 +35,7 @@ from .browser_downloads import DownloadSaver
 from .models import BrowserExitMeasurement
 from .renderer_probe import configure_renderer_probe
 from .socks_relay import SocksRelay
+from .stripe_checkout import prepare_firefox_permissions, prepare_ublock
 from .windows_browser_launch import WindowsLaunchBlock, windows_launch_block
 
 if TYPE_CHECKING:
@@ -425,6 +426,7 @@ class BrowserSession:
         self.context: Any = None
         self.action_capture: CaptureInput | None = None
         self.downloads: DownloadSaver | None = None
+        self.checkout_files: tempfile.TemporaryDirectory[str] | None = None
 
     async def terminate(self) -> None:
         """Drain one strongly owned teardown, including after caller cancellation."""
@@ -478,6 +480,9 @@ class BrowserSession:
             # Neither SDK acknowledgement nor a pinned process identity proves
             # exit. Retain the session/lease; an explicit SDK retry may recover.
             raise BrowserTerminationError(BROWSER_EXIT_UNCONFIRMED)
+        if self.checkout_files is not None:
+            await asyncio.to_thread(self.checkout_files.cleanup)
+            self.checkout_files = None
         self._terminated = True
         if cancelled:
             raise asyncio.CancelledError
@@ -639,10 +644,16 @@ class BrowserSessionManager:
         camoufox = None
         cookie_directory: Path | None = None
         pending_cookies = None
+        checkout_files: tempfile.TemporaryDirectory[str] | None = None
         exit_measurement = None
         try:
             try:
                 options = _browser_launch_options(launch_options)
+                checkout_domain = options.pop("stripe_checkout_domain", None)
+                if checkout_domain and not (
+                    options.get("persistent_context") and options.get("user_data_dir")
+                ):
+                    raise ValueError("Stripe checkout requires a persistent browser profile")
                 proxy = options.get("proxy") or {}
                 server = proxy.get("server", "")
                 if not proxy and options.get("geoip") is True and not options.get("from_options"):
@@ -681,9 +692,20 @@ class BrowserSessionManager:
                     options["firefox_user_prefs"] = prefs
                 if options.get("persistent_context") and options.get("user_data_dir"):
                     from .cookie_transfer import take_pending_cookies
+                    from .profile_operations import run_file_operation
 
                     cookie_directory = Path(options["user_data_dir"])
                     pending_cookies = take_pending_cookies(cookie_directory)
+                    if checkout_domain:
+                        checkout_files = tempfile.TemporaryDirectory(
+                            prefix="cpm-stripe-", ignore_cleanup_errors=True
+                        )
+                        await run_file_operation(
+                            prepare_ublock, options, checkout_domain, Path(checkout_files.name)
+                        )
+                    await run_file_operation(
+                        prepare_firefox_permissions, cookie_directory, checkout_domain
+                    )
                 with _linux_ime_startup_preferences(options):
                     if capture_launch is None:
                         camoufox = AsyncCamoufox(telemetry=False, **options)
@@ -714,6 +736,7 @@ class BrowserSessionManager:
 
             process_id = _resolve_process_id(browser) or _resolve_process_id(camoufox)
             session = BrowserSession(profile_id, camoufox, process_id, socks_relay=relay)
+            session.checkout_files = checkout_files
             # Expose the ready Playwright context; automation never reaches into
             # AsyncCamoufox internals or passes destination URLs at startup.
             session.context = browser
@@ -737,6 +760,7 @@ class BrowserSessionManager:
             failed_session = BrowserSession(
                 profile_id, camoufox, _resolve_process_id(camoufox), socks_relay=relay
             )
+            failed_session.checkout_files = checkout_files
             try:
                 await failed_session.terminate()
             except BrowserTerminationError:

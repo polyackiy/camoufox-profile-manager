@@ -301,6 +301,8 @@
   "Forward": "转发",
   "Disable WebRTC": "禁用 WebRTC",
   "Randomised each session (default)": "每次会话随机（默认）",
+  "Stripe checkout domain": "Stripe 结账域名",
+  "Add an exception for Stripe requests and Firefox tracking protection on this checkout site. Leave blank for standard protection. Changes apply when the profile restarts.": "为此结账网站添加 Stripe 请求及 Firefox 跟踪保护的例外。留空可使用标准保护。更改将在重新启动此配置文件后生效。",
   "Native canvas (no randomisation)": "原生 Canvas（不随机化）",
   "Disables canvas noise across sessions and sites. Sites can link this profile; browser, font and system rendering changes may still change its canvas.": "关闭跨会话和网站的 Canvas 噪声。网站可以关联此配置；浏览器、字体或系统渲染变化仍可能改变 Canvas。",
   "A site sees a different canvas each session, and a different one per site. Safer against tracking, but a long-lived account looks like new hardware every visit.": "每次会话、每个网站读取到的 Canvas 都不同，有助于防止追踪，但长期使用的账号可能被识别为每次都换了设备。",

@@ -12,6 +12,22 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_valida
 
 # Characters used for short IDs, excluding visually confusing ones (0, o, 1, l, i).
 _ID_ALPHABET = "".join(c for c in (string.ascii_lowercase + string.digits) if c not in "0o1li")
+_DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
+
+def _checkout_domain(value: Any) -> Any:
+    if not isinstance(value, str):
+        return value
+    hostname = value.strip().lower()
+    labels = hostname.split(".")
+    if (
+        len(hostname) > 253
+        or len(labels) < 2
+        or labels[-1].isdigit()
+        or not all(_DNS_LABEL.fullmatch(label) for label in labels)
+    ):
+        raise ValueError("Enter a checkout hostname, such as checkout.example.com")
+    return hostname
 
 
 def generate_short_id(length: int = 8) -> str:
@@ -138,6 +154,9 @@ class BrowserSettings(BaseModel):
     browser_ui: Literal["desktop", "camoufox"] = "desktop"
 
     proxy_auth: Literal["relay", "native"] = "relay"
+
+    # An empty setting keeps the browser's normal protections on every site.
+    stripe_checkout_domain: Annotated[str, BeforeValidator(_checkout_domain)] | None = None
 
     # An administrator selects this binary on the local host.
     executable_path: str | None = None
