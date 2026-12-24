@@ -68,6 +68,33 @@ def test_stable_canvas_sets_the_pref_and_is_off_by_default():
     assert stable["firefox_user_prefs"] == {"privacy.baselineFingerprintingProtection": False}
 
 
+@pytest.mark.parametrize(
+    ("languages", "expected"),
+    [
+        (["en-US"], "en-US,en"),
+        (["de-DE"], "de-DE,de"),
+        (["ES-es"], "ES-es,es"),
+        (["zh-Hant-TW"], "zh-Hant-TW,zh"),
+        (["en"], "en"),
+        (["en-US", "en"], "en-US,en"),
+        (["fr-CA", "en-US"], "fr-CA,en-US"),
+        (["fr-CA,en-US"], "fr-CA,en-US"),
+        ([], "en-US,en"),
+    ],
+)
+def test_launch_language_preferences(languages, expected):
+    settings = BrowserSettings(languages=languages)
+    options = Profile(name="locale", browser_settings=settings).to_camoufox_launch_options()
+
+    assert options["locale"] == expected
+    assert settings.languages == languages
+
+
+def test_default_language_chain_is_complete():
+    default = Profile(name="default").to_camoufox_launch_options()
+    assert default["locale"] == "en-US,en"
+
+
 def test_window_tuple_from_width_height():
     p = Profile(
         name="t",

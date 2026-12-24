@@ -40,6 +40,18 @@ def generate_group_id() -> str:
     return generate_short_id(8)
 
 
+def _locale_preferences(languages: list[str]) -> list[str]:
+    """Add a base-language fallback to a lone regional locale."""
+    chain = [value.strip() for value in ",".join(languages).split(",") if value.strip()]
+    if not chain:
+        return ["en-US", "en"]
+    if len(chain) == 1:
+        base, separator, _ = chain[0].partition("-")
+        if base and separator:
+            chain.append(base.lower())
+    return chain
+
+
 def generate_schedule_id() -> str:
     """Generate a short ID for a schedule."""
     return generate_short_id(8)
@@ -326,7 +338,7 @@ class Profile(BaseModel):
         bs = self.browser_settings
         options: dict[str, Any] = {
             "os": bs.os,
-            "locale": ",".join(bs.languages) if bs.languages else "en-US",
+            "locale": ",".join(_locale_preferences(bs.languages)),
             "config": bs.to_camoufox_config(),
             "user_data_dir": self.get_storage_path(),
             "persistent_context": True,

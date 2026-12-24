@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Add a base-language fallback when launching a profile with one regional language, for example `en-US` → `en-US,en`.
+
 ## [0.7.2] - 2026-12-16
 
 ### Added
