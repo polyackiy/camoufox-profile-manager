@@ -29,6 +29,8 @@
   "Status": "状态",
   "Last used": "上次使用",
   "Could not launch browser": "无法启动浏览器",
+  "Windows Smart App Control blocked this browser from starting.": "Windows 智能应用控制阻止了此浏览器启动。",
+  "A Windows security policy blocked this browser from starting.": "Windows 安全策略阻止了此浏览器启动。",
   "Could not close browser": "无法关闭浏览器",
   "Packing the profile…": "正在打包配置…",
   "Cookies and history make this take a moment.": "打包 Cookie 和历史记录需要一些时间。",

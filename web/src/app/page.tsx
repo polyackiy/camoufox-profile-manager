@@ -45,6 +45,7 @@ import { useToast } from '@/components/toast'
 import {
   browsersAPI,
   browserCloseFailure,
+  browserLaunchFailure,
   formatLastUsed,
   formatProxyString,
   groupsAPI,
@@ -319,7 +320,7 @@ export default function ProfilesPage() {
         await profilesAPI.startProfile(profile.id)
         await Promise.all([loadRunning(), loadProfiles()])
       } catch (err) {
-        toast('error', t('Could not launch browser'), String(err))
+        toast('error', t('Could not launch browser'), browserLaunchFailure(err, t) ?? String(err))
       }
     })
   }

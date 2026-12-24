@@ -232,3 +232,32 @@ is inspected for export. The actual loaded wrapper class and the exact revalidat
 constructed models cannot forward evidence. File permission and quiescence faults
 before publication, plus a recovery fault after the database CAS, retain old/new
 data and recovery state in regression tests.
+
+## Windows browser launch
+
+The bundled Playwright 1.62 driver turns browser spawn failures into an error
+message and serializes only the message, name and stack. Python can keep an
+`OSError.winerror` when starting Playwright's own driver fails, but that refers
+to the driver executable. Neither case supplies a structured Win32 error for
+starting the browser. The classifier does not infer a Windows cause from the
+message, an access-denied string, or the state of Smart App Control.
+
+On Windows, a failed Playwright browser launch can be classified using a local
+Code Integrity enforcement event (3077). The event must identify the exact
+browser executable on its NT volume, carry the individual Playwright driver's
+PID, and have occurred during this attempt. The executable comes from the
+Playwright browser launch frame, after Camoufox has selected it. Missing driver
+identity, absent or unreadable events, audit events and other files leave the
+usual launch failure in place. If Playwright changes its launch frame, the
+classifier also falls back to the usual failure.
+
+The event's published Smart App Control enforcement policy GUID selects
+`browser_launch_blocked_by_smart_app_control`. Other matching enforcement events
+use `browser_launch_blocked_by_windows_policy`. The API returns a fixed message
+and code. The web interface supplies English, Russian and Simplified Chinese
+messages from that code. Raw Playwright launch output, paths, command arguments,
+PIDs and event contents stay out of the response.
+
+See Microsoft's [Code Integrity event descriptions](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/operations/event-id-explanations),
+[block event fields](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/operations/appcontrol-debugging-and-troubleshooting)
+and [inbox policy identifiers](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/operations/inbox-appcontrol-policies).

@@ -4,10 +4,14 @@ No browser is started: a stand-in session is registered so the endpoints that
 report and close them can be checked without a Camoufox binary.
 """
 
+from unittest.mock import AsyncMock
+
 import pytest
+from playwright.async_api import Error
 
 from camoufox_pm.api.dependencies import get_profile_manager
-from camoufox_pm.core.browser_session import BrowserSession
+from camoufox_pm.core import browser_session
+from camoufox_pm.core.browser_session import BrowserLaunchBlocked, BrowserSession
 
 
 class FakeCamoufox:
@@ -86,6 +90,66 @@ async def test_launching_an_unknown_profile_is_a_404(client):
     response = await client.post("/api/profiles/nope/launch", json={"headless": True})
 
     assert response.status_code == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reason", "code", "message"),
+    [
+        (
+            "policy",
+            "browser_launch_blocked_by_windows_policy",
+            "A Windows security policy blocked this browser from starting.",
+        ),
+        (
+            "smart_app_control",
+            "browser_launch_blocked_by_smart_app_control",
+            "Windows Smart App Control blocked this browser from starting.",
+        ),
+    ],
+)
+async def test_launch_returns_only_the_confirmed_policy_refusal(
+    client, monkeypatch, reason, code, message
+):
+    profile = (await client.post("/api/profiles", json={"name": "blocked"})).json()
+    refusal = BrowserLaunchBlocked(reason)
+    refusal.args = ("private sdk output: proxy-password and C:/Users/private",)
+    monkeypatch.setattr(get_profile_manager(), "launch_browser", AsyncMock(side_effect=refusal))
+
+    response = await client.post(f"/api/profiles/{profile['id']}/launch", json={"headless": True})
+
+    assert response.status_code == 500
+    assert response.json() == {
+        "error": {"code": code, "message": message, "details": None},
+        "detail": message,
+    }
+
+
+@pytest.mark.asyncio
+async def test_unclassified_launch_failure_stays_generic_in_the_api(client, monkeypatch):
+    profile = (await client.post("/api/profiles", json={"name": "unclassified"})).json()
+
+    class FailedCamoufox(FakeCamoufox):
+        async def start(self):
+            raise Error("private proxy-password and C:/Users/private from the command line")
+
+    manager = get_profile_manager()
+    failure = FailedCamoufox()
+    monkeypatch.setattr(browser_session, "AsyncCamoufox", lambda **_: failure)
+    monkeypatch.setattr(
+        manager,
+        "launch_browser",
+        lambda profile_id, **_: manager.browser_sessions.launch(profile_id, {}),
+    )
+
+    response = await client.post(f"/api/profiles/{profile['id']}/launch", json={"headless": True})
+
+    assert response.status_code == 500
+    assert response.json() == {
+        "error": {"code": "internal_error", "message": "Failed to launch browser", "details": None},
+        "detail": "Failed to launch browser",
+    }
+    assert failure.exits == 1
 
 
 @pytest.mark.asyncio

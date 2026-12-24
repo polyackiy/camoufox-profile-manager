@@ -21,7 +21,7 @@ import tempfile
 import zipfile
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -33,6 +33,7 @@ from .action_sync import ActionRun, ActionSync, CaptureInput
 from .browser_downloads import DownloadSaver
 from .renderer_probe import configure_renderer_probe
 from .socks_relay import SocksRelay
+from .windows_browser_launch import WindowsLaunchBlock, windows_launch_block
 
 if TYPE_CHECKING:
     # Type-only: importing StorageManager at runtime would be a cycle, since
@@ -54,6 +55,20 @@ ACTION_SYNC_DRAIN_SECONDS = 5
 
 class BrowserLaunchError(RuntimeError):
     """Raised when a Camoufox browser fails to launch."""
+
+
+BROWSER_LAUNCH_BLOCK_MESSAGES: dict[WindowsLaunchBlock, str] = {
+    "policy": "A Windows security policy blocked this browser from starting.",
+    "smart_app_control": "Windows Smart App Control blocked this browser from starting.",
+}
+
+
+class BrowserLaunchBlocked(BrowserLaunchError):
+    """The OS confirmed that a policy blocked this browser executable."""
+
+    def __init__(self, reason: WindowsLaunchBlock) -> None:
+        self.reason = reason
+        super().__init__(BROWSER_LAUNCH_BLOCK_MESSAGES[reason])
 
 
 BROWSER_EXIT_UNCONFIRMED = (
@@ -352,6 +367,20 @@ def _resolve_process_id(obj: Any) -> int | None:
     return None
 
 
+async def _start_browser(camoufox: Any) -> Any:
+    if sys.platform != "win32":
+        return await camoufox.start()
+    started = datetime.now(UTC)
+    try:
+        return await camoufox.start()
+    except Exception as exc:
+        # The context retains its own driver PID after the SDK shuts it down.
+        block = await windows_launch_block(exc, _resolve_process_id(camoufox), started)
+        if block is not None:
+            raise BrowserLaunchBlocked(block) from None
+        raise
+
+
 async def _drain_cleanup(task: asyncio.Task) -> Any:
     """Let owned teardown finish even when its request is cancelled repeatedly."""
     cancelled = False
@@ -645,12 +674,12 @@ class BrowserSessionManager:
                 with _linux_ime_startup_preferences(options):
                     if capture_launch is None:
                         camoufox = AsyncCamoufox(telemetry=False, **options)
-                        browser = await camoufox.start()
+                        browser = await _start_browser(camoufox)
                     else:
                         private = await capture_launch.options(options)
                         try:
                             camoufox = AsyncCamoufox(telemetry=False, **private)
-                            browser = await camoufox.start()
+                            browser = await _start_browser(camoufox)
                         finally:
                             private["from_options"]["env"].pop("CPM_ACTION_CAPTURE_PROBE", None)
                     if auth_script is not None:
@@ -665,8 +694,10 @@ class BrowserSessionManager:
 
                         assert cookie_directory is not None
                         await apply_pending_cookies(browser, pending_cookies, cookie_directory)
+            except BrowserLaunchError:
+                raise
             except Exception as exc:  # noqa: BLE001
-                raise BrowserLaunchError(f"Failed to launch browser: {exc}") from exc
+                raise BrowserLaunchError("Failed to launch browser") from exc
 
             process_id = _resolve_process_id(browser) or _resolve_process_id(camoufox)
             session = BrowserSession(profile_id, camoufox, process_id, socks_relay=relay)

@@ -144,6 +144,19 @@ export class ApiRequestError extends Error {
   }
 }
 
+/** Display a confirmed Windows launch refusal from its structured API code. */
+export function browserLaunchFailure(error: unknown, t: Translator): string | null {
+  if (!(error instanceof ApiRequestError) || error.status !== 500) return null
+  switch (error.code) {
+    case 'browser_launch_blocked_by_smart_app_control':
+      return t('Windows Smart App Control blocked this browser from starting.')
+    case 'browser_launch_blocked_by_windows_policy':
+      return t('A Windows security policy blocked this browser from starting.')
+    default:
+      return null
+  }
+}
+
 /** Translate only our fixed close-recovery messages; preserve other API failures. */
 export function browserCloseFailure(error: unknown, t: Translator): string | null {
   if (!(error instanceof ApiRequestError) || error.status !== 500) return null
