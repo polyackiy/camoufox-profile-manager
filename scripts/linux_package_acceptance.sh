@@ -29,6 +29,11 @@ fi
 # Package dependencies must be sufficient for the bundled Qt GUI as well as the
 # frozen executable. PyInstaller uses _internal as its native library directory.
 internal=/opt/camoufox-pm/_internal
+shadowed_runtime=$(find "$internal" \( -name 'libstdc++.so.*' -o -name 'libX11.so.*' \) -print)
+if [[ -n $shadowed_runtime ]]; then
+    printf 'Bundled libraries shadow the host graphics runtime:\n%s\n' "$shadowed_runtime" >&2
+    exit 1
+fi
 checked=0
 missing=0
 while IFS= read -r -d '' library; do
