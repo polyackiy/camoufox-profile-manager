@@ -95,6 +95,7 @@ export interface Profile {
    * Bumped by every save. Sent back with an edit so that a save someone else
    * landed in the meantime is refused rather than silently overwritten.
    */
+  last_browser_exit?: { ip: string; measured_at: string; previous_proxy: boolean } | null
   row_version: number
 }
 

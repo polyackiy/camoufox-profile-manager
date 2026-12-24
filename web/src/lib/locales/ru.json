@@ -27,6 +27,8 @@
   "ID": "ID",
   "OS": "ОС",
   "Status": "Статус",
+  "Last successful launch IP": "IP последнего успешного запуска",
+  "Proxy changed since this launch": "Прокси изменён после этого запуска",
   "Last used": "Последний запуск",
   "Could not launch browser": "Не удалось запустить браузер",
   "Could not close browser": "Не удалось закрыть браузер",

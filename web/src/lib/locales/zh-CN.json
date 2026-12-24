@@ -27,6 +27,8 @@
   "ID": "ID",
   "OS": "系统",
   "Status": "状态",
+  "Last successful launch IP": "上次成功启动的 IP",
+  "Proxy changed since this launch": "代理已在此次启动后更改",
   "Last used": "上次使用",
   "Could not launch browser": "无法启动浏览器",
   "Could not close browser": "无法关闭浏览器",

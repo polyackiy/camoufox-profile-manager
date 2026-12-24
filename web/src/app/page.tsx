@@ -865,6 +865,7 @@ export default function ProfilesPage() {
                 </th>
               ))}
               <th className="py-2 pr-4 font-medium">{t('Proxy')}</th>
+              <th scope="col" className="py-2 pr-4 font-medium">{t('Last successful launch IP')}</th>
               <th className="w-[104px] py-2 pr-5" />
             </tr>
           </thead>
@@ -920,6 +921,10 @@ export default function ProfilesPage() {
                       profile={profile}
                       checking={checkingProxies.has(profile.id)}
                     />
+                  </td>
+
+                  <td className="py-2.5 pr-4">
+                    <BrowserExitCell measurement={profile.last_browser_exit} />
                   </td>
 
                   <td className="py-2.5 pr-5">
@@ -1149,6 +1154,20 @@ export default function ProfilesPage() {
  * second line only exists once there is something to say, so a list nobody has
  * checked looks exactly as it did before.
  */
+function BrowserExitCell({ measurement }: { measurement: Profile['last_browser_exit'] }) {
+  const { t, locale } = useI18n()
+  if (!measurement) return <span className="text-ink-faint">—</span>
+  return (
+    <div className="flex flex-col gap-0.5">
+      <span className="font-mono">{measurement.ip}</span>
+      <time className="whitespace-nowrap text-xs text-ink-dim" dateTime={measurement.measured_at}>
+        {new Date(measurement.measured_at).toLocaleString(locale)}
+      </time>
+      {measurement.previous_proxy && <span className="text-xs text-warning">{t('Proxy changed since this launch')}</span>}
+    </div>
+  )
+}
+
 function ProxyCell({ profile, checking }: { profile: Profile; checking: boolean }) {
   const { t } = useI18n()
   const configured = formatProxyString(profile.proxy_config) || '—'

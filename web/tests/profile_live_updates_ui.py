@@ -1,12 +1,15 @@
 """Profile list acceptance against a local API and the built static UI."""
 
+import json
 import os
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 import httpx
@@ -151,6 +154,52 @@ class ProfileLiveUpdatesUI(unittest.TestCase):
         ).to_be_visible()
         expect(name).to_have_value("Local draft")
         expect(first.get_by_role("button", name="Save changes")).to_be_disabled()
+
+    def test_browser_exit_ip_marks_the_previous_proxy(self):
+        profile = self.json(
+            "POST",
+            "/profiles",
+            json={
+                "name": "Launch IP",
+                "generate_fingerprint": False,
+                "proxy_config": {"type": "http", "server": "first.example:8080"},
+            },
+        )
+        context = self.browser.new_context()
+        self.addCleanup(context.close)
+        context.add_init_script(f"localStorage.setItem('camoufox-pm.api-key', '{API_KEY}')")
+        tab = context.new_page()
+        with tab.expect_response(lambda response: EVENT_PATH in response.url and response.ok):
+            tab.goto(self.origin)
+        row = tab.get_by_role("row").filter(
+            has=tab.get_by_role("cell", name="Launch IP", exact=True)
+        )
+        expect(tab.get_by_role("columnheader", name="Last successful launch IP")).to_be_visible()
+        expect(row).to_be_visible()
+
+        def measured(ip, measured_at):
+            # Persist a synthetic result at the same boundary as a successful launch.
+            with closing(sqlite3.connect(Path(self.data.name) / "profiles.db")) as db, db:
+                db.execute(
+                    "UPDATE profiles SET last_browser_exit = json_set(?, '$.proxy_revision', proxy_revision) WHERE id = ?",
+                    (json.dumps({"ip": ip, "measured_at": measured_at}), profile["id"]),
+                )
+
+        measured("198.51.100.40", "2026-01-02T03:04:05Z")
+        expect(row.get_by_text("198.51.100.40", exact=True)).to_be_visible()
+        expect(row.locator("time")).to_have_attribute("datetime", "2026-01-02T03:04:05Z")
+
+        self.json(
+            "PUT",
+            f"/profiles/{profile['id']}",
+            json={"proxy_config": {"type": "http", "server": "second.example:8080"}},
+        )
+        expect(row.get_by_text("Proxy changed since this launch")).to_be_visible()
+        expect(row.get_by_text("198.51.100.40", exact=True)).to_be_visible()
+
+        measured("198.51.100.41", "2026-01-02T03:05:06Z")
+        expect(row.get_by_text("198.51.100.41", exact=True)).to_be_visible()
+        expect(row.get_by_text("Proxy changed since this launch")).to_have_count(0)
 
     def test_active_subscription_loses_a_grant_and_session(self):
         profile = self.json(
