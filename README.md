@@ -167,10 +167,29 @@ platform; see [releasing](docs/releasing.md).
 docker compose up      # then open http://localhost:8000
 ```
 
-One container serving the API and the UI on one port, like every other way of
-running it. The port is published on loopback only. Launching real browsers
-inside a container needs a virtual display; profile management, scheduling and
-the UI work as-is.
+The lightweight container serves the API, web UI and scheduler. Compose
+publishes the manager on `127.0.0.1:8000`.
+
+#### Run browser profiles on a Linux VPS
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.browser.yml up -d --build
+```
+
+From your computer, open an SSH tunnel with
+`ssh -N -L 127.0.0.1:8000:127.0.0.1:8000 user@vps` and visit
+[localhost:8000](http://localhost:8000). In **Settings**, click **Install browser**.
+The manager installs the build paired with the locked wrapper
+(Camoufox 0.5.10b3 and browser 159.0-beta.44). Use **Run** and **Stop** to manage
+profiles. Browser windows run on the container's Xvfb display.
+
+The same Compose project keeps profiles and the installed browser in the
+`cpm-data` volume. Use both Compose files when recreating the browser container,
+keep the project name the same, and retain the volume (omit `-v` from `down`).
+
+Launching a profile on a local test page, stopping it and relaunching it from
+the same volume were verified in Docker Desktop on `linux/arm64` (native) and
+`linux/amd64` (emulated).
 
 ## First steps
 
