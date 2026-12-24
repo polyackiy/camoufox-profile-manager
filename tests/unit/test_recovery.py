@@ -7,6 +7,7 @@ import random
 import threading
 import uuid
 import zipfile
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -17,7 +18,7 @@ from camoufox_pm.core.backups import ProfileBackupManager
 from camoufox_pm.core.cleanup import ProfileCleanupManager
 from camoufox_pm.core.database import StorageManager
 from camoufox_pm.core.leases import ProfileLocked
-from camoufox_pm.core.models import Schedule, ScheduleAction, ScheduleKind
+from camoufox_pm.core.models import BrowserExitRecord, Schedule, ScheduleAction, ScheduleKind
 from camoufox_pm.core.profile_manager import ProfileManager
 from camoufox_pm.core.profile_operations import profile_operation
 from camoufox_pm.core.scheduler import TaskScheduler
@@ -135,6 +136,16 @@ async def test_operation_lock_blocks_other_instance_launch_and_releases(profile_
 @pytest.mark.asyncio
 async def test_backup_restore_creates_new_identity_and_survives_source_deletion(profile_manager):
     profile, path = await seeded(profile_manager)
+    profile.last_used = datetime(2026, 12, 1, 13, 30)
+    await profile_manager.storage.save_profile(profile)
+    await profile_manager.storage.set_last_browser_exit(
+        profile.id,
+        BrowserExitRecord(
+            ip="192.0.2.1",
+            measured_at=profile.last_used,
+            proxy_revision=profile.proxy_revision,
+        ),
+    )
     backups = ProfileBackupManager(profile_manager)
     result = await backups.create_backups()
     backup = result["backups"][0]
@@ -143,6 +154,8 @@ async def test_backup_restore_creates_new_identity_and_survives_source_deletion(
     restored = await backups.restore_backup(backup["id"], name="Recovered account")
     assert restored.id != profile.id and restored.name == "Recovered account"
     assert restored.fingerprint == profile.fingerprint
+    assert restored.last_used == profile.last_used
+    assert restored.last_browser_exit is None
     assert restored.proxy.password == "secret"
     assert Path(restored.storage_path, "cookies.sqlite").read_bytes() == b"identity"
     assert (path / "cookies.sqlite").read_bytes() == b"newer"

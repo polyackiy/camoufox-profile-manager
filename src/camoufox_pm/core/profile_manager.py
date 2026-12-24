@@ -927,7 +927,6 @@ class ProfileManager:
         # here — same reasoning as a clone, and stronger.
         profile.proxy_check = None
         profile.last_browser_exit = None
-        profile.last_used = None
         data_dir = Path(profile.get_storage_path(str(self.profiles_dir)))
 
         # Extraction writes into the directory before it can fail, and a profile
