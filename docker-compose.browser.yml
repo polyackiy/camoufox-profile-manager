@@ -1,0 +1,7 @@
+services:
+  app:
+    build:
+      target: browser
+    image: ${COMPOSE_PROJECT_NAME}-app:browser
+    pull_policy: never
+    shm_size: 512m
