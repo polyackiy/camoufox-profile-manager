@@ -23,13 +23,27 @@ class _CheckoutProxy(BaseHTTPRequestHandler):
             body = b'<iframe src="http://frame.example.net/"></iframe>'
         elif url.hostname == "frame.example.net" and url.path == "/":
             body = b"""<script>
+                async function fetchAllowed(url) {
+                  try { await fetch(url, {mode: 'no-cors', cache: 'no-store'}); return true; }
+                  catch { return false; }
+                }
+
+                async function probe() {
+                  // EasyPrivacy blocks /collect?appName even on this synthetic
+                  // origin. Firefox has no native block for this fixture URL.
+                  // Wait for uBlock's lists before testing the Stripe rule.
+                  while (await fetchAllowed('/collect?appName=cpm-readiness')) {
+                    await new Promise(resolve => setTimeout(resolve, 200));
+                  }
+                  document.title = JSON.stringify(await Promise.all(endpoints.map(fetchAllowed)));
+                }
+
                 const endpoints = ['http://r.stripe.com/b', 'http://r.stripe.com/other',
                                    'http://tracker.example.net/inner.html'];
-                Promise.all(endpoints.map(async (url) => {
-                  try { await fetch(url, {mode: 'no-cors'}); return true; }
-                  catch { return false; }
-                })).then(results => document.title = JSON.stringify(results));
+                probe();
             </script>"""
+        elif url.hostname == "frame.example.net" and url.path == "/collect":
+            body = b"uBlock readiness probe"
         elif url.hostname in {"r.stripe.com", "tracker.example.net"}:
             body = b"OK"
         else:
@@ -86,7 +100,7 @@ async def test_stripe_checkout_stays_scoped_and_can_be_removed(tmp_path):
             for site in (_CHECKOUT, _SIBLING, _OTHER):
                 await page.goto(f"http://{site}/checkout", timeout=10000)
                 frame = page.frames[1]
-                await frame.wait_for_function("document.title.startsWith('[')", timeout=10000)
+                await frame.wait_for_function("document.title.startsWith('[')", timeout=30000)
                 results.append(json.loads(await frame.title()))
             return results
         finally:
