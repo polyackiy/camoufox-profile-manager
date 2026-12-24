@@ -292,14 +292,18 @@ class ProxyInventory:
                     # requested template and profile. Other profile fields stay
                     # untouched; a copied config never links back to inventory.
                     with self.connection:
+                        self.connection.execute("BEGIN IMMEDIATE")
+                        changed = self.storage.db._proxy_changed(profile_id, config)
                         cursor = self.connection.execute(
                             "UPDATE profiles SET proxy_config = ?, proxy_check = NULL, "
+                            "proxy_revision = proxy_revision + ?, "
                             "row_version = row_version + 1, updated_at = ? "
                             "WHERE id = ? AND row_version = ? AND deleted_at IS NULL "
                             "AND locked_by = ? AND EXISTS "
                             "(SELECT 1 FROM proxy_inventory WHERE id = ? AND row_version = ?)",
                             (
                                 json.dumps(_serialize_proxy(config)),
+                                int(changed),
                                 datetime.now().isoformat(),
                                 profile_id,
                                 target["row_version"],

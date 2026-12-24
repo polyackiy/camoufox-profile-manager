@@ -30,7 +30,7 @@ async def test_profile_keeps_auth_choice_through_fingerprint_and_launch(
     monkeypatch.setattr(
         fingerprint_store, "resolve", lambda options: prepared.append(dict(options)) or {}
     )
-    launch = AsyncMock()
+    launch = AsyncMock(return_value=browser_session.BrowserSession(profile.id, camoufox=None))
     monkeypatch.setattr(profile_manager.browser_sessions, "launch", launch)
     await profile_manager.launch_browser(profile.id)
     assert launch.await_args.args[1]["proxy_auth"] == "native"

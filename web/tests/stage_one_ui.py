@@ -74,6 +74,8 @@ class DesktopUI(unittest.TestCase):
     def route(self, route):
         request = route.request
         path = request.url.split("/api/v1", 1)[1]
+        if path == "/profiles/events":
+            return route.fulfill(status=204)
         self.calls.append((request.method, path, request.post_data))
         data = {}
         envelope = False

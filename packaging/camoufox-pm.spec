@@ -99,10 +99,6 @@ if sys.platform == "darwin":
     sys.path.insert(0, SPECPATH)
     from openssl_bundle import select_openssl_pair
     a.binaries = select_openssl_pair(a.binaries, get_imports)
-elif sys.platform.startswith("linux"):
-    sys.path.insert(0, SPECPATH)
-    from linux_graphics_bundle import use_host_graphics_runtime
-    a.binaries = use_host_graphics_runtime(a.binaries)
 
 pyz = PYZ(a.pure)
 exe = EXE(
@@ -131,13 +127,17 @@ capture_exe = EXE(
     name="cpm-capture-host",
     console=True,
 )
+collect_tocs = (a.binaries, a.datas, capture.binaries, capture.datas)
+if sys.platform.startswith("linux"):
+    from linux_graphics_bundle import use_host_graphics_runtime
+
+    # Both executables share _internal, so filter dependencies from both analyses.
+    linux_binaries = use_host_graphics_runtime(a.binaries + capture.binaries)
+    collect_tocs = (linux_binaries, a.datas, capture.datas)
 coll = COLLECT(
     exe,
     capture_exe,
-    a.binaries,
-    a.datas,
-    capture.binaries,
-    capture.datas,
+    *collect_tocs,
     name="camoufox-pm",
 )
 app = BUNDLE(

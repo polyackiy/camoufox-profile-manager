@@ -5,6 +5,7 @@ import shutil
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from pathlib import Path
+from sqlite3 import Error as SQLiteError
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
@@ -20,6 +21,7 @@ from .extension_library import managed_default_exclusions, resolve_profile_addon
 from .fingerprint_generator import FingerprintGenerator
 from .leases import ProfileLocked, make_lease_holder
 from .models import (
+    BrowserExitRecord,
     BrowserSettings,
     Profile,
     ProfileGroup,
@@ -924,6 +926,7 @@ class ProfileManager:
         # network, at some point in the past. Whatever it said, it did not say it
         # here — same reasoning as a clone, and stronger.
         profile.proxy_check = None
+        profile.last_browser_exit = None
         data_dir = Path(profile.get_storage_path(str(self.profiles_dir)))
 
         # Extraction writes into the directory before it can fail, and a profile
@@ -1055,7 +1058,9 @@ class ProfileManager:
                     options["window"] = (width, height)
                 except ValueError:
                     logger.warning(f"Ignoring invalid window_size {window_size!r} (expected WxH)")
+            configured_proxy = options.get("proxy")
             options.update(overrides or {})
+            uses_configured_proxy = options.get("proxy") == configured_proxy
             if synchronized:
                 if any(key in options for key in ("executable_path", "browser", "from_options")):
                     raise BrowserLaunchError("Synchronized profiles require the managed browser")
@@ -1123,8 +1128,9 @@ class ProfileManager:
             # After the write on purpose: this only touches the launch options, so it
             # cannot clobber the row, and it is the first await that is allowed to run
             # between reading the profile and saving it.
-            await proxy_check.prepare_proxy_geoip(profile.proxy, options)
-            await proxy_check.fill_what_geoip_would_have(profile.proxy, options)
+            measurement = await proxy_check.prepare_proxy_geoip(profile.proxy, options)
+            filled = await proxy_check.fill_what_geoip_would_have(profile.proxy, options)
+            measurement = measurement or filled
 
             if profile.browser_settings.proxy_auth == "native":
                 options["proxy_auth"] = "native"
@@ -1163,6 +1169,19 @@ class ProfileManager:
             if not self.browser_sessions.is_live(profile_id):
                 await self._release_lease_quietly(profile_id)
             raise
+        measurement = measurement or getattr(session, "exit_measurement", None)
+        if measurement is not None and uses_configured_proxy and not options.get("from_options"):
+            try:
+                await self.storage.set_last_browser_exit(
+                    profile_id,
+                    BrowserExitRecord(
+                        ip=measurement.ip,
+                        measured_at=measurement.measured_at,
+                        proxy_revision=profile.proxy_revision,
+                    ),
+                )
+            except SQLiteError as exc:
+                logger.warning(f"Could not save the browser exit for {profile_id}: {exc}")
         return {
             "status": "launched",
             "profile_id": profile_id,

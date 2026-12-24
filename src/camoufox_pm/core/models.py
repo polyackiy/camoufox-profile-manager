@@ -281,6 +281,19 @@ class ProxyCheckRecord(BaseModel):
     findings: list[ProxyCheckFinding] = Field(default_factory=list)
 
 
+class BrowserExitMeasurement(BaseModel):
+    """The public IP measured while preparing a browser launch."""
+
+    ip: str
+    measured_at: datetime
+
+
+class BrowserExitRecord(BrowserExitMeasurement):
+    """A successful launch's measurement and the proxy revision it used."""
+
+    proxy_revision: int
+
+
 def normalize_tags(values: Any) -> list[str]:
     """Bounded, case-insensitive labels; tags never affect browser identity."""
     if not isinstance(values, list) or len(values) > 100:
@@ -334,6 +347,11 @@ class Profile(BaseModel):
     # without checking again. Cleared when the proxy changes: an answer from the
     # old proxy says nothing about the new one.
     proxy_check: ProxyCheckRecord | None = None
+
+    # Installation-local history and bookkeeping. Profile archives and sync
+    # snapshots carry browser configuration and data, without launch history.
+    last_browser_exit: BrowserExitRecord | None = Field(default=None, exclude=True)
+    proxy_revision: int = Field(default=0, exclude=True)
 
     # Optimistic-concurrency counter, bumped by every version-checked save. A
     # caller reads a profile, edits it, and writes back against the version it

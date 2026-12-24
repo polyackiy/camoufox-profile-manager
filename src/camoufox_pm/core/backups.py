@@ -10,7 +10,10 @@ before-update checkpoints per profile. Restore always creates a fresh profile.
 
 import asyncio
 import json
+import os
 import uuid
+import zipfile
+import zlib
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -19,8 +22,11 @@ from loguru import logger
 
 from . import profile_archive
 from .leases import ProfileLocked, lease_expired, make_lease_holder
+from .models import Profile
 from .operation_diagnostics import OperationDiagnostic, operation_diagnostic
 from .profile_operations import profile_data_path, profile_operation, run_file_operation
+
+_INVALID_ARCHIVE = (zipfile.BadZipFile, zlib.error, EOFError)
 
 
 class ProfileBackupManager:
@@ -59,43 +65,83 @@ class ProfileBackupManager:
             finally:
                 await storage.release_recovery_lock(holder)
 
-    def list_backups(self) -> list[dict]:
-        result = []
-        for metadata in self.directory.glob("*.json"):
-            if metadata.is_symlink():
-                continue
-            try:
-                if metadata.stat().st_size > 64 * 1024:
-                    continue
-                record = json.loads(metadata.read_text(encoding="utf-8"))
-                archive = self._archive_path(record["id"])
-                if metadata.stem != record["id"] or not archive.is_file() or archive.is_symlink():
-                    continue
-                datetime.fromisoformat(record["created_at"])
-                result.append(
-                    {
-                        "id": record["id"],
-                        "profile_id": record["profile_id"],
-                        "profile_name": record["profile_name"],
-                        "created_at": record["created_at"],
-                        "reason": record["reason"],
-                        "size_bytes": archive.stat().st_size,
-                    }
-                )
-            except (ValueError, KeyError, TypeError, OSError):
-                logger.warning(f"Unreadable backup metadata: {metadata.name}")
-        return sorted(result, key=lambda item: item["created_at"], reverse=True)
-
-    def _archive_path(self, backup_id: str) -> Path:
+    @staticmethod
+    def _validate_id(backup_id: str) -> None:
         try:
             if uuid.UUID(backup_id).hex != backup_id:
                 raise ValueError
-        except (ValueError, AttributeError):
+        except (ValueError, AttributeError, TypeError):
             raise ValueError("Invalid backup ID") from None
+
+    def _read_metadata(self, path: Path) -> dict:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 64 * 1024:
+            raise ValueError("Invalid backup metadata path")
+        record = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(record, dict) or record.get("id") != path.stem:
+            raise ValueError("Invalid backup metadata")
+        self._validate_id(record["id"])
+        # A legacy point owns its same-named ZIP.
+        record.setdefault("archive_id", record["id"])
+        self._validate_id(record["archive_id"])
+        return record
+
+    def _available_records(self) -> list[dict]:
+        records = []
+        archive_sizes: dict[str, int] = {}
+        for path in self.directory.glob("*.json"):
+            try:
+                record = self._read_metadata(path)
+                datetime.fromisoformat(record["created_at"])
+                if not all(
+                    isinstance(record[key], str) for key in ("profile_id", "profile_name", "reason")
+                ):
+                    raise ValueError("Invalid backup metadata")
+                archive_id = record["archive_id"]
+                if archive_id not in archive_sizes:
+                    archive = self._archive_path(archive_id)
+                    if not archive.is_file():
+                        continue
+                    archive_sizes[archive_id] = archive.stat().st_size
+                record["size_bytes"] = archive_sizes[archive_id]
+                records.append(record)
+            except (ValueError, KeyError, TypeError, OSError):
+                logger.warning(f"Unreadable backup metadata: {path.name}")
+        return sorted(records, key=lambda item: item["created_at"], reverse=True)
+
+    @staticmethod
+    def _backup_info(record: dict) -> dict:
+        keys = ("id", "profile_id", "profile_name", "created_at", "reason", "size_bytes")
+        return {key: record[key] for key in keys}
+
+    def list_backups(self) -> list[dict]:
+        return [self._backup_info(record) for record in self._available_records()]
+
+    def _archive_path(self, backup_id: str) -> Path:
+        self._validate_id(backup_id)
         archive = self.directory / f"{backup_id}.zip"
         if archive.is_symlink() or archive.resolve().parent != self.directory.resolve():
             raise ValueError("Invalid backup path")
         return archive
+
+    def _discard_interrupted_writes(self) -> None:
+        # An interrupted publication can leave staging files behind. The pending
+        # metadata is written before the ZIP is renamed, so it also identifies any
+        # unpublished ZIP. Shared ZIPs have a different ID from the pending point.
+        for pattern in ("*.pending", "*.partial"):
+            for path in self.directory.glob(pattern):
+                try:
+                    self._validate_id(path.stem)
+                    if path.is_symlink() or not path.is_file():
+                        continue
+                    if path.suffix == ".pending":
+                        metadata = path.with_suffix(".json")
+                        if not metadata.exists() and not self._has_archive_reference(
+                            path.stem, excluding=metadata
+                        ):
+                            self._archive_path(path.stem).unlink(missing_ok=True)
+                    path.unlink(missing_ok=True)
+                except (ValueError, OSError) as exc:
+                    logger.warning(f"Could not discard interrupted backup {path.name}: {exc}")
 
     async def create_backups(
         self,
@@ -110,6 +156,7 @@ class ProfileBackupManager:
         zip and metadata have been written; failures preserve older checkpoints.
         """
         async with self._exclusive():
+            self._discard_interrupted_writes()
             profiles = await self.manager.storage.list_profiles({"include_deleted": True})
             if profile_ids is not None:
                 requested = set(profile_ids)
@@ -171,7 +218,29 @@ class ProfileBackupManager:
         if lease is None or lease[0] != holder or lease_expired(lease[1]):
             raise ProfileLocked(profile.id)
         async with self._exclusive():
+            self._discard_interrupted_writes()
             return await self._write_locked_profile(profile, reason)
+
+    def _find_archive(self, profile: Profile, data: Path) -> tuple[Path, str] | None:
+        candidates = [
+            record for record in self._available_records() if record["profile_id"] == profile.id
+        ]
+        if not candidates:
+            return None
+        digest = profile_archive.backup_content_digest(profile, data)
+        checked = set()
+        for record in candidates:
+            archive_id = record["archive_id"]
+            if archive_id in checked or record.get("content_digest", digest) != digest:
+                continue
+            checked.add(archive_id)
+            try:
+                archive = self._archive_path(archive_id)
+                if profile_archive.archived_backup_content_digest(archive, profile.id) == digest:
+                    return archive, digest
+            except (*_INVALID_ARCHIVE, OSError, ValueError, RuntimeError):
+                logger.warning(f"Could not verify backup archive {archive_id}")
+        return None
 
     async def _write_locked_profile(self, profile, reason: str) -> dict:
         profile_id = profile.id
@@ -193,62 +262,126 @@ class ProfileBackupManager:
             data = profile_data_path(self.manager, profile)
             if not data.is_dir():
                 raise ValueError("Profile data directory is missing; backup was not created")
-            await run_file_operation(
-                profile_archive.export_profile, profile, data, temporary, strict=True
-            )
-            temporary.chmod(0o600)
+            match = await run_file_operation(self._find_archive, profile, data)
+            if match is None:
+                await run_file_operation(
+                    profile_archive.export_profile, profile, data, temporary, strict=True
+                )
+                temporary.chmod(0o600)
+                # Fingerprint what was actually written if the files changed
+                # between scanning and export.
+                try:
+                    digest = await run_file_operation(
+                        profile_archive.archived_backup_content_digest, temporary, profile_id
+                    )
+                except (*_INVALID_ARCHIVE, RuntimeError) as exc:
+                    raise ValueError("New backup archive could not be verified") from exc
+                archive, archive_id = temporary, backup_id
+            else:
+                archive, digest = match
+                archive_id = archive.stem
             record = {
                 "id": backup_id,
+                "archive_id": archive_id,
                 "profile_id": profile.id,
                 "profile_name": profile.name,
                 "created_at": datetime.now().isoformat(),
                 "reason": reason,
-                "size_bytes": temporary.stat().st_size,
+                "size_bytes": archive.stat().st_size,
+                "content_digest": digest,
             }
-            temporary_metadata.write_text(json.dumps(record), encoding="utf-8")
-            temporary_metadata.chmod(0o600)
-            temporary.replace(destination)
-            temporary_metadata.replace(metadata)
-            self._prune(profile_id)
-            return record
+            await run_file_operation(self._publish_point, record, metadata, temporary)
+            await run_file_operation(self._prune, profile_id)
+            return self._backup_info(record)
         except BaseException:
-            temporary.unlink(missing_ok=True)
-            temporary_metadata.unlink(missing_ok=True)
             if not metadata.exists():
                 destination.unlink(missing_ok=True)
+            temporary.unlink(missing_ok=True)
+            temporary_metadata.unlink(missing_ok=True)
             raise
 
+    def _sync_directory(self) -> None:
+        if os.name != "nt":
+            descriptor = os.open(self.directory, os.O_RDONLY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+
+    def _publish_point(self, record: dict, metadata: Path, temporary: Path) -> None:
+        pending = metadata.with_suffix(".pending")
+        with pending.open("x", encoding="utf-8") as handle:
+            pending.chmod(0o600)
+            json.dump(record, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if record["archive_id"] == record["id"]:
+            with temporary.open("rb+") as handle:
+                os.fsync(handle.fileno())
+            temporary.replace(temporary.with_suffix(".zip"))
+            # Persist the payload and journal entry before publishing the point.
+            self._sync_directory()
+        pending.replace(metadata)
+        self._sync_directory()
+
     def _prune(self, profile_id: str):
-        items = [item for item in self.list_backups() if item["profile_id"] == profile_id]
+        items = [item for item in self._available_records() if item["profile_id"] == profile_id]
         routine = [item for item in items if item["reason"] != "before_update"]
         checkpoints = [item for item in items if item["reason"] == "before_update"]
         for item in routine[self.retention :] + checkpoints[2:]:
             try:
-                self._archive_path(item["id"]).unlink(missing_ok=True)
-                (self.directory / f"{item['id']}.json").unlink(missing_ok=True)
-            except OSError as exc:
+                self._delete_point(item["id"])
+            except (ValueError, OSError) as exc:
                 logger.warning(f"Could not prune backup {item['id']}: {exc}")
+
+    def _has_archive_reference(self, archive_id: str, *, excluding: Path) -> bool:
+        for path in self.directory.glob("*.json"):
+            if path == excluding:
+                continue
+            try:
+                if self._read_metadata(path)["archive_id"] == archive_id:
+                    return True
+            except (FileNotFoundError, ValueError):
+                continue
+        return False
+
+    def _delete_point(self, backup_id: str) -> None:
+        self._validate_id(backup_id)
+        metadata = self.directory / f"{backup_id}.json"
+        if metadata.is_symlink() or (metadata.exists() and not metadata.is_file()):
+            raise ValueError("Invalid backup path")
+        try:
+            archive_id = self._read_metadata(metadata)["archive_id"]
+        except (FileNotFoundError, ValueError):
+            # A damaged legacy sidecar or an orphan ZIP may still be deleted by ID.
+            archive_id = backup_id
+        archive = self._archive_path(archive_id)
+        if archive.exists() and not archive.is_file():
+            raise ValueError("Invalid backup path")
+        shared = self._has_archive_reference(archive_id, excluding=metadata)
+        if not metadata.exists() and (shared or not archive.exists()):
+            raise FileNotFoundError("Backup not found")
+        if not shared:
+            # Keep the last metadata until unlink succeeds, so a failed deletion
+            # can be retried even when the point and the ZIP have different IDs.
+            archive.unlink(missing_ok=True)
+        metadata.unlink(missing_ok=True)
+        self._sync_directory()
 
     async def delete_backup(self, backup_id: str) -> None:
         async with self._exclusive():
-            archive = self._archive_path(backup_id)
-            metadata = archive.with_suffix(".json")
-            if metadata.is_symlink() or any(
-                path.exists() and not path.is_file() for path in (archive, metadata)
-            ):
-                raise ValueError("Invalid backup path")
-            if not archive.exists() and not metadata.exists():
-                raise FileNotFoundError("Backup not found")
-            # Remove the payload first; a retry can clean up leftover metadata
-            # if the second unlink fails. Never touch the source profile.
-            archive.unlink(missing_ok=True)
-            metadata.unlink(missing_ok=True)
+            await run_file_operation(self._delete_point, backup_id)
 
     async def restore_backup(self, backup_id: str, name: str | None = None):
         async with self._exclusive():
-            archive = self._archive_path(backup_id)
-            if not any(item["id"] == backup_id for item in self.list_backups()):
+            self._validate_id(backup_id)
+            point = next(
+                (item for item in self._available_records() if item["id"] == backup_id), None
+            )
+            if point is None:
                 raise FileNotFoundError("Backup not found")
-            # Copy under the shared recovery lock, then import into fresh storage.
-            # import_profile resets id, path, deletion marker, checks and group.
-            return await self.manager.import_profile(archive, name=name)
+            archive = self._archive_path(point["archive_id"])
+            try:
+                return await self.manager.import_profile(archive, name=name)
+            except _INVALID_ARCHIVE as exc:
+                raise ValueError("Backup archive is damaged") from exc

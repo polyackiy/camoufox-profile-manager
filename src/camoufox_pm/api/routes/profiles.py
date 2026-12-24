@@ -26,7 +26,12 @@ from camoufox_pm.api.access import (
     visible_profile_ids,
 )
 from camoufox_pm.api.dependencies import get_profile_manager
-from camoufox_pm.api.errors import ApiError, BrowserCloseError, validation_message
+from camoufox_pm.api.errors import (
+    ApiError,
+    BrowserCloseError,
+    BrowserLaunchRefusal,
+    validation_message,
+)
 from camoufox_pm.api.models.profiles import (
     ActiveBrowsersResponse,
     BrowserCloseResponse,
@@ -49,7 +54,7 @@ from camoufox_pm.api.models.profiles import (
 )
 from camoufox_pm.api.models.system import ApiResponse, ExcelImportData
 from camoufox_pm.core import proxy_check
-from camoufox_pm.core.browser_session import BrowserTerminationError
+from camoufox_pm.core.browser_session import BrowserLaunchBlocked, BrowserTerminationError
 from camoufox_pm.core.database import StaleWriteError
 from camoufox_pm.core.excel_manager import ExcelManager
 from camoufox_pm.core.leases import ProfileLocked
@@ -438,6 +443,8 @@ async def launch_profile(profile_id: str, request: ProfileLaunchRequest):
             },
         )
 
+    except BrowserLaunchBlocked as exc:
+        raise BrowserLaunchRefusal(exc) from None
     except ProfileLocked as e:
         # Another instance holds the lease. A conflict, not a fault: the client
         # can retry once the holder closes the browser, and a 500 would read as

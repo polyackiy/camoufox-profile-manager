@@ -164,9 +164,10 @@ async def test_a_failed_launch_leaves_nothing_running(installed):
     installed(FakeCamoufox(fail=RuntimeError("no display")))
     mgr = BrowserSessionManager()
 
-    with pytest.raises(BrowserLaunchError, match="no display"):
+    with pytest.raises(BrowserLaunchError, match="^Failed to launch browser$") as caught:
         await mgr.launch("p1", {})
 
+    assert str(caught.value.__cause__) == "no display"
     assert mgr.is_running("p1") is False
     assert mgr.list_active() == []
 
