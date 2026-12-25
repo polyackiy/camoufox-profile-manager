@@ -6,13 +6,39 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-25
+
+Back up the manager's data directory before upgrading. Version 0.7.3 upgrades
+the database schema on first launch. To return to 0.7.2, restore the data
+backup made before the upgrade.
+
 ### Added
 
-- Add an optional Stripe checkout domain to profile settings. The exception applies when that profile restarts.
+- Keep open profile lists up to date with access-scoped live updates while
+  preserving selections and in-progress edits. Show the exit IP measured
+  during the profile's last successful browser launch (#184).
+- Run Camoufox in Docker with an opt-in Xvfb setup and persistent storage for
+  installed browser builds (#184).
+- Select an existing local Camoufox installation as the manager-wide browser
+  from Settings. Per-profile overrides are still available (#181).
+- Set an optional Stripe checkout domain per profile. The exception takes
+  effect the next time that profile starts (#183).
+
+### Changed
+
+- Reuse identical backup ZIPs within a profile while retaining separate
+  recovery points (#184).
 
 ### Fixed
 
-- Add a base-language fallback when launching a profile with one regional language, for example `en-US` → `en-US,en`.
+- Preserve the profile's last-used timestamp when restoring a backup (#184).
+- Use compatible system graphics libraries for the Linux desktop app and
+  recovery window, and declare the XKB runtime required by Qt WebEngine in
+  Debian packages (#184).
+- Explain confirmed Windows Code Integrity blocks when Camoufox fails to start,
+  with guidance for Smart App Control and administrator-managed policies (#184).
+- Add a base-language fallback when launching a profile with one regional
+  language, for example `en-US` → `en-US,en` (#182).
 
 ## [0.7.2] - 2026-12-16
 
@@ -1074,7 +1100,8 @@ First public release after a comprehensive revamp.
   Camoufox owns fingerprint generation for consistency.
 - Committed profile data, leaked proxy credentials, and duplicate/backup files.
 
-[Unreleased]: https://github.com/polyackiy/camoufox-profile-manager/compare/v0.7.2...HEAD
+[Unreleased]: https://github.com/polyackiy/camoufox-profile-manager/compare/v0.7.3...HEAD
+[0.7.3]: https://github.com/polyackiy/camoufox-profile-manager/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/polyackiy/camoufox-profile-manager/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/polyackiy/camoufox-profile-manager/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/polyackiy/camoufox-profile-manager/compare/v0.6.0...v0.7.0
