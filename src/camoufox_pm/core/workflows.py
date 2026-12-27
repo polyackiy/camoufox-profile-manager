@@ -7,6 +7,7 @@ from datetime import datetime
 from uuid import uuid4
 
 from loguru import logger
+from playwright.async_api import Response
 
 from camoufox_pm.api.principal import Principal
 from camoufox_pm.config import get_settings
@@ -69,8 +70,8 @@ async def navigate_once(page, url, **options):
     # Camoufox can expose the HTTP proxy challenge and the authenticated
     # GET as separate navigation responses with no redirected_from link.
     # Require exactly this pair before the only main-frame commit.
-    responses = []
-    commits = []
+    responses: list[Response] = []
+    commits: list[int] = []
 
     def observe(response):
         if (
