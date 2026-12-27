@@ -875,3 +875,31 @@ def test_installed_observation_rejects_missing_driver_identity_without_replay(
     with pytest.raises(AssertionError):
         harness.observe(SimpleNamespace(call=call), "target", "http://local", "first")
     assert calls == ["/profiles/target/launch", "/browsers/close-all"]
+
+
+@pytest.mark.parametrize(
+    "changed", [None, "manager", "version", "state", "installed", "executable_path"]
+)
+def test_installed_sync_checks_the_paired_build_without_reporting_paths(changed, monkeypatch):
+    from camoufox import browser_pin
+
+    from camoufox_pm import __version__
+
+    monkeypatch.setattr(browser_pin, "load_pin", lambda: SimpleNamespace(spec="159.0-beta.44"))
+    manager = {"version": __version__}
+    browser = {"version": "159.0-beta.44", "installed": True, "state": "ready"}
+    responses = {"/system/info": manager, "/system/browser": browser}
+    device = SimpleNamespace(call=lambda path: {"data": responses[path]})
+    if changed:
+        if changed == "manager":
+            manager["version"] = "different"
+        else:
+            browser[changed] = "private-path"
+        with pytest.raises(RuntimeError, match="acceptance build") as error:
+            harness.verified_build_pair(device)
+        assert "private-path" not in str(error.value)
+    else:
+        assert harness.verified_build_pair(device) == {
+            "manager_version": __version__,
+            "browser_version": "159.0-beta.44",
+        }

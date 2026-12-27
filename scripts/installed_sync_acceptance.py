@@ -509,6 +509,28 @@ def delete_native_slot(owner_id, slot):
     OSVault(owner_id).delete(slot)
 
 
+def verified_build_pair(device):
+    """Compare the installed runtime with the build inputs, never emit raw API fields."""
+    from camoufox.browser_pin import load_pin
+
+    from camoufox_pm import __version__
+
+    pin = load_pin()
+    if pin is None:
+        raise RuntimeError("Missing paired browser build")
+    manager = device.call("/system/info")["data"]
+    browser = device.call("/system/browser")["data"]
+    if (
+        manager["version"] != __version__
+        or browser["version"] != pin.spec
+        or browser["state"] != "ready"
+        or browser["installed"] is not True
+        or browser.get("executable_path") is not None
+    ):
+        raise RuntimeError("Installed manager or browser does not match the acceptance build")
+    return {"manager_version": __version__, "browser_version": pin.spec}
+
+
 class Device:
     def __init__(
         self,
@@ -611,6 +633,7 @@ class Device:
         self.close()
         self.start()
         self.login()
+        verified_build_pair(self)
         after = self.call("/sync/status")
         assert after == before, "Enrollment changed across installed-manager restart"
 
@@ -1122,6 +1145,7 @@ def main():
                                     native_control=playwright.firefox.executable_path,
                                 )
                             )
+                            result.update(verified_build_pair(devices[-1]))
                         phase = "UI-encrypted-roundtrip"
                         exercise(
                             *devices,
