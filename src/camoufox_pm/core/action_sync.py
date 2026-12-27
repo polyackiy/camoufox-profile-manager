@@ -10,7 +10,7 @@ import asyncio
 import math
 import time
 from collections.abc import Awaitable, Callable, Coroutine
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from .action_capture import CaptureRejected
@@ -29,6 +29,16 @@ StopReason = Literal[
     "browser_changed",
     "channel_closed",
 ]
+
+
+@dataclass(frozen=True, slots=True)
+class FollowerStatus:
+    """Transport sequence numbers only. Acknowledgement says nothing about site state."""
+
+    profile_id: str
+    last_acknowledged: int = 0
+    in_flight: int | None = None
+    uncertain: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,12 +158,22 @@ class ActionRun:
         self._queues = [asyncio.Queue[tuple[Action, float] | None](capacity) for _ in targets]
         self._workers: set[asyncio.Task[None]] = set()
         self._operations: set[asyncio.Task[None]] = set()
-        self._sending = 0
+        self._followers = {
+            session.profile_id: FollowerStatus(session.profile_id) for session, _ in targets
+        }
         self._state: Literal["paused", "starting", "running", "draining", "stopped"] = "paused"
         self.reason: StopReason | None = None
         self.uncertain = False
         self.draining = asyncio.Event()
         self.stopped = asyncio.Event()
+
+    @property
+    def followers(self) -> tuple[FollowerStatus, ...]:
+        return tuple(self._followers.values())
+
+    def _mark_uncertain(self, profile_id: str) -> None:
+        self.uncertain = True
+        self._followers[profile_id] = replace(self._followers[profile_id], uncertain=True)
 
     def _current(self) -> bool:
         return all(self._is_current(session) for session in self.sessions)
@@ -237,7 +257,7 @@ class ActionRun:
     async def _apply(self, target: Target, item: Action, deadline: float) -> None:
         if self._state != "running":
             return
-        _, prepare = target
+        session, prepare = target
         send = await prepare(item)
         if self._state != "running":
             return
@@ -254,11 +274,21 @@ class ActionRun:
             return
         # From here the adapter may have dispatched a command. Its return is
         # the only completion acknowledgement, even when a waiter times out.
-        self._sending += 1
+        profile_id = session.profile_id
+        self._followers[profile_id] = replace(self._followers[profile_id], in_flight=item.sequence)
         try:
             await send()
+        except BaseException:
+            self._mark_uncertain(profile_id)
+            # Fence other followers before yielding to the task's done callback.
+            self.stop_accepting("dispatch_failed")
+            raise
+        else:
+            self._followers[profile_id] = replace(
+                self._followers[profile_id], last_acknowledged=item.sequence
+            )
         finally:
-            self._sending -= 1
+            self._followers[profile_id] = replace(self._followers[profile_id], in_flight=None)
 
     async def _work(
         self, target: Target, queue: asyncio.Queue[tuple[Action, float] | None]
@@ -272,7 +302,7 @@ class ActionRun:
             operation = self._own(self._apply(target, item, deadline), name="action-sync-send")
             done, _ = await asyncio.wait((operation,), timeout=remaining)
             if not done:
-                self.uncertain = True
+                self._mark_uncertain(target[0].profile_id)
                 self.stop_accepting("deadline")
             try:
                 await asyncio.shield(operation)
@@ -323,8 +353,9 @@ class ActionRun:
 
     def stop_for_recovery(self) -> None:
         """Closing a transport can interrupt a send whose outcome is unknown."""
-        if self._sending:
-            self.uncertain = True
+        for follower in self.followers:
+            if follower.in_flight is not None:
+                self._mark_uncertain(follower.profile_id)
         self.stop_accepting()
 
     async def stop(self, *, timeout: float) -> bool:

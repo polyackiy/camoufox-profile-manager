@@ -30,7 +30,7 @@ async def test_controller_prepares_without_starting_and_requires_the_original_lo
     binding = BINDING
     drain = asyncio.Event()
     entered, closed = asyncio.Event(), asyncio.Event()
-    run = SimpleNamespace(stopped=drain, draining=drain, reason=None, uncertain=False)
+    run = SimpleNamespace(stopped=drain, draining=drain, reason=None, uncertain=False, followers=())
 
     def stop_run():
         drain.set()
@@ -112,7 +112,7 @@ async def test_controller_logout_during_start_stops_the_run(profile_manager, mon
     arming, continue_arm, drained = asyncio.Event(), asyncio.Event(), asyncio.Event()
     closed = asyncio.Event()
     run = SimpleNamespace(
-        stopped=drained, draining=drained, reason="authority_lost", uncertain=False
+        stopped=drained, draining=drained, reason="authority_lost", uncertain=False, followers=()
     )
     run.stop_accepting = drained.set
 
@@ -215,7 +215,9 @@ async def test_controller_reports_autonomous_drain_and_joins_a_cancelled_shutdow
     await storage.create_user(user_id, ACTOR.username, "unused")
     session_hash = auth.hash_token(await auth.create_session(storage, user_id))
     draining, stopped, closed = asyncio.Event(), asyncio.Event(), asyncio.Event()
-    run = SimpleNamespace(stopped=stopped, draining=draining, reason=None, uncertain=False)
+    run = SimpleNamespace(
+        stopped=stopped, draining=draining, reason=None, uncertain=False, followers=()
+    )
     run.stop_accepting = draining.set
 
     @asynccontextmanager
@@ -278,4 +280,76 @@ async def test_controller_reports_autonomous_drain_and_joins_a_cancelled_shutdow
         stopped.set()
         if shutdown is not None:
             await asyncio.gather(shutdown, return_exceptions=True)
+        await controller.shutdown()
+
+
+@pytest.mark.parametrize("fail", [False, True])
+async def test_controller_preserves_per_follower_acknowledgements_after_stop(
+    profile_manager, monkeypatch, fail
+):
+    from camoufox_pm.core.action_sync import FollowerStatus
+    from tests.unit.test_action_sync import prepare, submit
+
+    storage = profile_manager.storage
+    user_id = auth.new_user_id()
+    await storage.create_user(user_id, ACTOR.username, "unused")
+    session_hash = auth.hash_token(await auth.create_session(storage, user_id))
+    sent, entered, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def first(_item):
+        sent.set()
+
+    async def second(_item):
+        entered.set()
+        await release.wait()
+        if fail:
+            raise OSError("connection lost")
+
+    _, run, _, leader, followers = prepare(first, second, timeout=5)
+
+    @asynccontextmanager
+    async def prepared(*_args, **_kwargs):
+        yield SimpleNamespace(binding=BINDING, prepare=AsyncMock(return_value=run), start=run.start)
+
+    monkeypatch.setattr(profile_manager, "prepare_action_capture", prepared)
+    controller = profile_manager.action_controller
+    session_id = await controller.prepare(
+        ACTOR,
+        session_hash,
+        leader_id=leader.profile_id,
+        origin=ORIGIN,
+        followers=tuple((session, object()) for session in followers),
+    )
+    assert session_id is not None
+
+    async def wait_phase(expected):
+        while (await controller.status(ACTOR, session_hash, session_id)).phase != expected:
+            await asyncio.sleep(0)
+
+    try:
+        await asyncio.wait_for(wait_phase("paused"), 1)
+        assert await controller.start(ACTOR, session_hash, session_id, binding=BINDING)
+        await asyncio.wait_for(wait_phase("running"), 1)
+        assert submit(run, 1)
+        await asyncio.wait_for(asyncio.gather(sent.wait(), entered.wait()), 1)
+        assert await controller.stop(ACTOR, session_hash, session_id)
+        draining = await controller.status(ACTOR, session_hash, session_id)
+        assert draining.phase == "draining" and not draining.partial
+        assert draining.followers == (
+            FollowerStatus("follower-0", last_acknowledged=1),
+            FollowerStatus("follower-1", in_flight=1),
+        )
+        release.set()
+        await asyncio.wait_for(wait_phase("stopped"), 1)
+        final = await controller.status(ACTOR, session_hash, session_id)
+        assert final.partial is fail
+        assert final.uncertain is fail
+        assert final.followers == (
+            FollowerStatus("follower-0", last_acknowledged=1),
+            FollowerStatus("follower-1", last_acknowledged=0 if fail else 1, uncertain=fail),
+        )
+        assert draining.followers[1].in_flight == 1
+        assert not submit(run, 2)
+    finally:
+        release.set()
         await controller.shutdown()

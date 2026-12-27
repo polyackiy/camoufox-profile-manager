@@ -295,9 +295,15 @@ async def confirm_physical_leader(page):
 
 
 async def observe_physical_scroll(page, prompt, direction):
-    previous = await page.evaluate(SCROLL_REGION_POSITION)
-    wheels, _, _ = await page.evaluate(PHYSICAL_SCROLL_COUNTS)
-    await page.locator("#scroll-prompt").evaluate("(node, text) => node.textContent = text", prompt)
+    # Publish the prompt and sample both counters in one event-loop turn.
+    previous, wheels = await page.evaluate(
+        """text => {
+            const region = document.querySelector('#scroll-region');
+            document.querySelector('#scroll-prompt').textContent = text;
+            return [region.scrollTop, Number(region.dataset.wheels)];
+        }""",
+        prompt,
+    )
     print(prompt, flush=True)
     await page.wait_for_function(
         """({previous, direction, wheels}) => {
@@ -606,9 +612,17 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
             assert await controller.stop(actor, session_hash, session_id, pause=not physical)
             result = await asyncio.wait_for(phase("stopped"), 12)
             assert result.reason == ("requested" if physical else "paused")
+            assert not result.partial
+            assert len(result.followers) == 1
+            outcome = result.followers[0]
+            assert outcome.profile_id == follower.id
+            assert outcome.last_acknowledged > 0
+            assert outcome.in_flight is None and not outcome.uncertain
             if physical:
                 previous_counts = await target.evaluate(PHYSICAL_SCROLL_COUNTS)
-                await observe_physical_scroll(source, "Stopped. Scroll down once more.", 1)
+                await observe_physical_scroll(
+                    source, "Stopped. Scroll down once more inside the blue area.", 1
+                )
                 await asyncio.sleep(0.8)
                 assert await target.evaluate(PHYSICAL_SCROLL_COUNTS) == previous_counts
                 assert await target.evaluate(SCROLL_REGION_POSITION) == pytest.approx(

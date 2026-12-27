@@ -482,3 +482,30 @@ async def test_cancelling_start_at_authorization_completion_does_not_arm_capture
         dispatch.assert_not_awaited()
     finally:
         assert await run.stop(timeout=1)
+
+
+@pytest.mark.asyncio
+async def test_immediate_send_failure_fences_other_ready_followers_before_done_callbacks():
+    from camoufox_pm.core.action_sync import FollowerStatus
+
+    attempts = []
+
+    async def dispatch(index, item):
+        attempts.append((index, item.sequence))
+        raise OSError("no acknowledgement")
+
+    _, run, _, _, _ = prepare(partial(dispatch, 0), partial(dispatch, 1))
+    try:
+        assert await run.start()
+        assert submit(run, 1)
+        assert submit(run, 2)
+        await asyncio.wait_for(run.stopped.wait(), 1)
+        assert attempts == [(0, 1)]
+        assert run.reason == "dispatch_failed"
+        assert run.uncertain
+        assert run.followers == (
+            FollowerStatus("follower-0", uncertain=True),
+            FollowerStatus("follower-1"),
+        )
+    finally:
+        assert await run.stop(timeout=1)

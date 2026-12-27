@@ -8,6 +8,20 @@ start. The opt-in disposable [capture feasibility tests](action-capture-feasibil
 implement the first boundary below; production admission and controller gates
 remain required before the feature can be enabled.
 
+## Internal controller status
+
+The originating administrator can inspect one in-memory status per follower.
+Each entry records the profile ID, the last acknowledged sequence (zero before
+the first acknowledgement), any sequence in flight and whether the outcome is
+uncertain. An acknowledgement only confirms the playback adapter returned.
+Check the site separately before deciding whether an action took effect.
+
+After drain, different last acknowledgements set `partial`. Equal values can
+still accompany an uncertain send. A transport failure stops admission before
+another waiting follower can dispatch. Neither condition triggers a retry.
+The per-follower snapshot survives teardown without retaining event contents.
+There is no public controller endpoint.
+
 ## Product scope
 
 One explicitly chosen local leader and a reviewed list of local followers form a
