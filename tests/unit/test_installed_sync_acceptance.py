@@ -735,6 +735,58 @@ def test_ambiguous_browser_observer_exports_only_closed_categories(monkeypatch, 
     assert "private" not in str(report) and "4242" not in str(report)
 
 
+@pytest.mark.parametrize("vanished", [True, False])
+def test_ambiguous_browser_observer_retains_racing_candidate(monkeypatch, vanished):
+    from camoufox import multiversion
+
+    monkeypatch.setattr(multiversion, "get_active_path", lambda: None)
+
+    def interrupted():
+        if vanished:
+            raise harness.psutil.NoSuchProcess(4242)
+        raise harness.psutil.AccessDenied(4242)
+
+    process = SimpleNamespace(
+        name=lambda: "firefox.exe",
+        cmdline=lambda: ["private executable"],
+        parents=interrupted,
+        exe=lambda: "/private/native/firefox.exe",
+    )
+    monkeypatch.setattr(harness, "_PROCESSES", [])
+    monkeypatch.setattr(harness.psutil, "process_iter", lambda: iter([process]))
+    report = {}
+    harness.record_ambiguous_browser_checks(report, native_control="/private/native/firefox.exe")
+    assert report["browser_process_checks"] == [
+        {
+            "result": "ambiguous",
+            "engine": "native_control",
+            "details": "process_exited" if vanished else "inspection_unavailable",
+        }
+    ]
+
+
+def test_browser_observer_continues_past_denied_candidates(monkeypatch):
+    def denied():
+        raise harness.psutil.AccessDenied(4242)
+
+    blocked = SimpleNamespace(name=denied)
+    process = SimpleNamespace(
+        name=lambda: "firefox.exe",
+        cmdline=lambda: ["private executable"],
+        parents=lambda: [],
+        status=lambda: "private status",
+    )
+    monkeypatch.setattr(harness, "_PROCESSES", [])
+    monkeypatch.setattr(harness.psutil, "process_iter", lambda: iter([blocked] * 10 + [process]))
+    report = {}
+    harness.record_ambiguous_browser_checks(report)
+    assert [item["result"] for item in report["browser_process_checks"]] == [
+        "ambiguous",
+        "inspection_unavailable",
+    ]
+    assert "private" not in str(report) and "4242" not in str(report)
+
+
 def test_ambiguous_browser_observer_caps_candidates_and_does_not_signal(monkeypatch):
     process = SimpleNamespace(
         name=lambda: "camoufox",

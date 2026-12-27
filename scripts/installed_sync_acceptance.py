@@ -183,6 +183,7 @@ def record_ambiguous_browser_checks(report, *, native_control=None):
                     managers.append(psutil.Process(owned.pid))
                 except psutil.NoSuchProcess:
                     continue
+        incomplete = False
         for process in psutil.process_iter():
             if len(evidence) >= 8:
                 break
@@ -194,11 +195,33 @@ def record_ambiguous_browser_checks(report, *, native_control=None):
                     continue
                 except quiescence.QuiescenceError:
                     pass
+            except psutil.NoSuchProcess:
+                continue
+            except Exception:
+                incomplete = True
+                continue
+
+            # Commit the observation before any more process reads can race exit.
+            candidate = {"result": "ambiguous"}
+            evidence.append(candidate)
+            try:
+                if native_control is not None:
+                    try:
+                        executable = os.path.normcase(os.path.realpath(process.exe()))
+                        candidate["engine"] = next(
+                            (
+                                name
+                                for name, expected in known_engines.items()
+                                if executable == expected
+                            ),
+                            "other",
+                        )
+                    except Exception:
+                        candidate["engine"] = "inspection_unavailable"
                 command = process.cmdline()
                 parents = process.parents()
-                evidence.append(
+                candidate.update(
                     {
-                        "result": "ambiguous",
                         "ancestry": "managed"
                         if any(p in managers for p in parents)
                         else "outside_current_ancestry",
@@ -213,21 +236,12 @@ def record_ambiguous_browser_checks(report, *, native_control=None):
                         "state": "zombie" if process.status() == psutil.STATUS_ZOMBIE else "other",
                     }
                 )
-                if native_control is not None:
-                    try:
-                        executable = os.path.normcase(os.path.realpath(process.exe()))
-                        evidence[-1]["engine"] = next(
-                            (
-                                name
-                                for name, expected in known_engines.items()
-                                if executable == expected
-                            ),
-                            "other",
-                        )
-                    except Exception:
-                        evidence[-1]["engine"] = "inspection_unavailable"
             except psutil.NoSuchProcess:
-                continue
+                candidate["details"] = "process_exited"
+            except Exception:
+                candidate["details"] = "inspection_unavailable"
+        if incomplete and len(evidence) < 8:
+            evidence.append({"result": "inspection_unavailable"})
         if not evidence:
             evidence.append({"result": "not_observed"})
     except Exception:
