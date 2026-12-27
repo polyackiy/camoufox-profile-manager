@@ -317,16 +317,28 @@ class ActionRun:
         if self._state != "running":
             return
         session, prepare = target
-        send = await prepare(item)
-        if self._state != "running":
-            return
-        if not await self._authorize(self.sessions):
-            self.stop_accepting("authority_lost")
-            return
-        if self._state != "running":
-            return
-        if not self._current():
-            self.stop_accepting("browser_changed")
+        # A failed check must revoke admission before another ready worker
+        # can send. No transport command has been attempted at this point.
+        failure: StopReason = "dispatch_failed"
+        try:
+            send = await prepare(item)
+            if self._state != "running":
+                return
+            failure = "authority_lost"
+            if not await self._authorize(self.sessions):
+                self.stop_accepting(failure)
+                return
+            if self._state != "running":
+                return
+            failure = "browser_changed"
+            if not self._current():
+                self.stop_accepting(failure)
+                return
+        except asyncio.CancelledError:
+            self.stop_accepting(failure)
+            raise
+        except Exception:
+            self.stop_accepting(failure)
             return
         if asyncio.get_running_loop().time() >= deadline:
             self.stop_accepting("deadline")
@@ -359,7 +371,9 @@ class ActionRun:
             operation = self._own(self._apply(target, item, deadline), name="action-sync-send")
             done, _ = await asyncio.wait((operation,), timeout=remaining)
             if not done:
-                self._mark_uncertain(target[0].profile_id)
+                profile_id = target[0].profile_id
+                if self._followers[profile_id].in_flight is not None:
+                    self._mark_uncertain(profile_id)
                 self.stop_accepting("deadline")
             try:
                 await asyncio.shield(operation)

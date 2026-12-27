@@ -138,6 +138,7 @@ async def test_wheel_preflight_that_outlives_the_deadline_cannot_dispatch():
         release.set()
         assert await run.stop(timeout=1)
     send.assert_not_awaited()
+    assert not run.followers[0].uncertain and not run.uncertain
 
 
 @pytest.mark.asyncio
@@ -604,3 +605,36 @@ async def test_scroll_merge_keeps_first_deadline_and_drops_pending_tail_on_stop(
     assert pending.action.after == second.after
     queue.close()
     assert await queue.take() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["prepare", "authorize"])
+async def test_failed_preflight_fences_other_ready_followers(stage):
+    calls = 0
+    send = AsyncMock()
+
+    async def authorize(_sessions):
+        nonlocal calls
+        calls += 1
+        if stage == "authorize" and calls == 2:
+            raise OSError("authority unavailable")
+        return True
+
+    async def preflight(index, _item):
+        if stage == "prepare" and index == 0:
+            raise RuntimeError("tab unavailable")
+        return send
+
+    _, run, _, _, _ = prepare(
+        partial(preflight, 0), partial(preflight, 1), authorize=authorize, use_preflight=True
+    )
+    try:
+        assert await run.start()
+        assert submit(run, 1)
+        await asyncio.wait_for(run.stopped.wait(), 1)
+        send.assert_not_awaited()
+        assert run.reason == ("authority_lost" if stage == "authorize" else "dispatch_failed")
+        assert not run.uncertain
+        assert all(not status.uncertain for status in run.followers)
+    finally:
+        assert await run.stop(timeout=1)
