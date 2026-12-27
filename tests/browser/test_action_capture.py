@@ -448,6 +448,7 @@ async def verify_closed_profile_archives(manager, profile_id, evidence, root):
         "logout",
         "recovery",
         "controller",
+        "controller-fast",
         pytest.param(
             "physical",
             marks=pytest.mark.skipif(
@@ -486,7 +487,7 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
     manager = profile_manager
     evidence = CaptureArchiveEvidence()
     scroll_submissions = 0
-    if scenario in ("controller", "recovery"):
+    if scenario in ("controller", "controller-fast", "recovery"):
         read_event = CaptureChannel.read_event
 
         async def record_action(self, submit=None):
@@ -538,7 +539,7 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
         await source.locator("#go").click()
         await target.wait_for_function("document.body.dataset.clicks === '1'", timeout=8_000)
         await source.mouse.move(400, 270)
-        if scenario == "controller" and os.environ.get("CPM_ACTION_SCROLL_STRESS") == "1":
+        if scenario == "controller-fast":
             # Preserve the unpaced load probe separately from channel lifetime.
             for index in range(180):
                 await source.mouse.wheel((0, 2, -2)[index % 3], 9)
@@ -600,7 +601,7 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
         await target.evaluate(ADD_SCROLL_REGION)
         if physical:
             await label_physical_window(target, "FOLLOWER")
-        if scenario in ("controller", "physical"):
+        if scenario in ("controller", "controller-fast", "physical"):
             controller = manager.action_controller
             session_id = await controller.prepare(
                 actor,

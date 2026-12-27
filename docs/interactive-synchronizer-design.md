@@ -235,6 +235,15 @@ and direct hits that could hide a closed shadow root fall outside this scope.
 If an inner region reaches its limit and the browser starts scrolling an
 outer region, that chained movement stays local to the leader.
 
+During rapid scrolling each follower can combine consecutive packets at the
+tail of its waiting queue. The point, unit, region geometry and active axes
+must match. The next movement must start exactly at the previous endpoint
+and continue in the same direction. Combined movement stays within the
+2,000-pixel limit per axis. The first starting position and deadlines stay in
+force. The last sequence is acknowledged only after the combined send returns.
+Clicks, reversals and work already taken for preflight stay separate. If any
+follower cannot accept a packet, the whole group stops before enqueueing it.
+
 The prepared session has an explicit, internal recovery command. It rechecks
 the originating administrator cookie and the reviewed cohort's leases, revokes
 input, and starts closing only those exact browser instances. The existing

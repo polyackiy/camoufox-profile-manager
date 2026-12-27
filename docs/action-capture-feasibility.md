@@ -89,13 +89,11 @@ scroll packets. It waits for the leader's native scroll end and checks the
 follower position after each gesture. The test list has enough space for
 line-based wheel input on Camoufox 159.
 
-For the separate rapid-input diagnostic, set `CPM_ACTION_SCROLL_STRESS=1`
-alongside `CPM_ACTION_CAPTURE_ACCEPTANCE=1` and `CPM_CAPTURE_FROZEN_HOST`,
-then run the browser test with `-k controller`. This sends wheel input at
-60 ms intervals without waiting for playback. This load can overflow the
-bounded queue and stop the session. Passing the paced check does not
-establish continuous high-rate playback. Keep the original failure and
-record the controller stop reason when comparing builds.
+The separate `controller-fast` case sends wheel input at 60 ms intervals
+without waiting for playback. It requires more than 64 accepted packets,
+matching final positions and a clean stop. Both cases run in the frozen-host
+matrix. With the same host and acceptance environment, select only the rapid
+case with `-k controller-fast`. Neither case simulates a physical trackpad.
 
 ## Physical wheel and trackpad
 

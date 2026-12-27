@@ -13,7 +13,7 @@ from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal, Protocol
 
-from .action_capture import CaptureRejected
+from .action_capture import MAX_SCROLL_MOVEMENT, CaptureRejected
 
 if TYPE_CHECKING:
     from .browser_session import BrowserSession
@@ -66,6 +66,65 @@ SendAction = Callable[[], Awaitable[None]]
 PrepareAction = Callable[[Action], Awaitable[SendAction]]
 Authorize = Callable[[tuple["BrowserSession", ...]], Awaitable[bool]]
 Target = tuple["BrowserSession", PrepareAction]
+
+
+@dataclass(slots=True)
+class _Pending:
+    action: Action
+    deadline: float
+
+    def can_extend(self, item: Action) -> bool:
+        first = self.action
+        if not isinstance(first, Scroll) or not isinstance(item, Scroll):
+            return False
+        if (
+            item.sequence != first.sequence + 1
+            or (item.x, item.y, item.delta_mode) != (first.x, first.y, first.delta_mode)
+            or item.rect != first.rect
+            or item.size != first.size
+            or item.before != first.after
+        ):
+            return False
+        for start, middle, end in zip(first.before, first.after, item.after, strict=True):
+            if abs(end - start) > MAX_SCROLL_MOVEMENT:
+                return False
+            if not (start == middle == end or start < middle < end or start > middle > end):
+                return False
+        return True
+
+
+class _FollowerQueue:
+    """Only the unclaimed tail can change. One event-loop turn admits the whole cohort."""
+
+    def __init__(self, capacity: int) -> None:
+        self.items = asyncio.Queue[_Pending | None](capacity)
+        self.tail: _Pending | None = None
+
+    def can_accept(self, item: Action) -> bool:
+        return not self.items.full() or (self.tail is not None and self.tail.can_extend(item))
+
+    def append(self, item: Action, deadline: float) -> None:
+        tail = self.tail
+        if tail is not None and tail.can_extend(item):
+            first = tail.action
+            assert isinstance(first, Scroll) and isinstance(item, Scroll)
+            # Retain both original expiry clocks and the first reviewed position.
+            tail.action = replace(first, sequence=item.sequence, after=item.after)
+            return
+        self.tail = _Pending(item, deadline)
+        self.items.put_nowait(self.tail)
+
+    async def take(self) -> _Pending | None:
+        entry = await self.items.get()
+        if entry is self.tail:
+            self.tail = None
+        return entry
+
+    def close(self) -> None:
+        self.tail = None
+        while not self.items.empty():
+            self.items.get_nowait()
+        self.items.put_nowait(None)
 
 
 class CaptureInput(Protocol):
@@ -155,7 +214,7 @@ class ActionRun:
         self._authorize = authorize
         self._timeout = dispatch_timeout
         self._release = release
-        self._queues = [asyncio.Queue[tuple[Action, float] | None](capacity) for _ in targets]
+        self._queues = [_FollowerQueue(capacity) for _ in targets]
         self._workers: set[asyncio.Task[None]] = set()
         self._operations: set[asyncio.Task[None]] = set()
         self._followers = {
@@ -229,9 +288,6 @@ class ActionRun:
         except CaptureRejected:
             self.stop_accepting("capture_rejected")
             return False
-        if any(queue.full() for queue in self._queues):
-            self.stop_accepting("overflow")
-            return False
         coordinates = (accepted["sequence"], accepted["x"], accepted["y"])
         if accepted["kind"] == "scroll":
             before_x, before_y = accepted["scroll_before"]
@@ -250,8 +306,11 @@ class ActionRun:
         else:
             item = Click(*coordinates)
         deadline = asyncio.get_running_loop().time() + self._timeout
+        if not all(queue.can_accept(item) for queue in self._queues):
+            self.stop_accepting("overflow")
+            return False
         for queue in self._queues:
-            queue.put_nowait((item, deadline))
+            queue.append(item, deadline)
         return True
 
     async def _apply(self, target: Target, item: Action, deadline: float) -> None:
@@ -290,11 +349,9 @@ class ActionRun:
         finally:
             self._followers[profile_id] = replace(self._followers[profile_id], in_flight=None)
 
-    async def _work(
-        self, target: Target, queue: asyncio.Queue[tuple[Action, float] | None]
-    ) -> None:
-        while (waiting := await queue.get()) is not None:
-            item, deadline = waiting
+    async def _work(self, target: Target, queue: _FollowerQueue) -> None:
+        while (waiting := await queue.take()) is not None:
+            item, deadline = waiting.action, waiting.deadline
             remaining = deadline - asyncio.get_running_loop().time()
             if remaining <= 0:
                 self.stop_accepting("deadline")
@@ -345,10 +402,7 @@ class ActionRun:
         self._capture.stop()
         self.draining.set()
         for queue in self._queues:
-            while not queue.empty():
-                queue.get_nowait()
-            if self._workers:
-                queue.put_nowait(None)
+            queue.close()
         self._finish_if_drained()
 
     def stop_for_recovery(self) -> None:
