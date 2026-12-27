@@ -698,3 +698,70 @@ def test_source_startup_diagnostics_exclude_exception_text_names_and_locals():
     wrapped.__cause__.errno = private
     wrapped.__cause__.winerror = private
     assert private not in json.dumps(startup_diagnostics(wrapped))
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "accepted",
+        "denied",
+        "unrelated",
+        "subframe",
+        "late",
+        "ambiguous",
+        "no_challenge",
+        "uncommitted",
+        "cancel",
+    ],
+)
+async def test_single_navigation_proxy_challenge(case):
+    from camoufox_pm.core.workflows import navigate_once
+
+    listeners = {}
+    calls = []
+    url = "http://origin.invalid/proof"
+    main = object()
+    page = SimpleNamespace(main_frame=main, url=url, on=listeners.__setitem__)
+
+    def remove(name, callback):
+        assert listeners.pop(name) is callback
+
+    page.remove_listener = remove
+    challenge = SimpleNamespace(
+        status=407,
+        url=url,
+        frame=main,
+        request=SimpleNamespace(is_navigation_request=lambda: True, method="GET"),
+        headers={} if case == "no_challenge" else {"proxy-authenticate": "Basic"},
+    )
+    final = SimpleNamespace(
+        status=200,
+        url=url if case != "unrelated" else url + "/other",
+        frame=object() if case == "subframe" else main,
+        request=SimpleNamespace(is_navigation_request=lambda: True, method="GET"),
+    )
+
+    async def goto(destination, **kwargs):
+        calls.append(destination)
+        if case == "cancel":
+            raise asyncio.CancelledError
+        listeners["response"](challenge)
+        if case == "late":
+            listeners["framenavigated"](main)
+        if case != "denied":
+            listeners["response"](final)
+        if case == "ambiguous":
+            listeners["response"](final)
+        if case not in ("late", "uncommitted"):
+            listeners["framenavigated"](main)
+        return challenge
+
+    page.goto = goto
+    if case == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            await navigate_once(page, url)
+    else:
+        response = await navigate_once(page, url)
+        assert response is (final if case == "accepted" else challenge)
+    assert calls == [url]
+    assert not listeners
