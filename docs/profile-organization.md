@@ -4,6 +4,12 @@ Tags are labels for organization. Creating or editing a profile accepts `tags: [
 
 The profile editor has a comma-separated Tags field. The profile list displays tag chips, offers group and tag filters, and can add or remove tags for a selection using **Edit tags**. Tag changes affect metadata only, so running profiles may be labeled safely. They preserve fingerprints, proxies, cookies, extension selections and running-browser leases. A batch accepts at most 1000 profiles and sends each selected row version. Changed, missing or trashed profiles are reported separately; successful profiles are kept. Removals happen before additions. Tags follow profile clones, profile archives and profile backups.
 
+## Keyboard navigation
+
+On the Profiles page, press **Ctrl+K** or **⌘K** to focus search and select
+the current query. Type a name or ID to replace it. The shortcut leaves other
+editors, menus and dialogs alone.
+
 ## Filters and pagination
 
 `GET /api/v1/profiles` filters before pagination:

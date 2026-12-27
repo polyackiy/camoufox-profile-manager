@@ -86,6 +86,24 @@ export default function ProfilesPage() {
   const [error, setError] = useState<string | null>(null)
 
   const [search, setSearch] = useState('')
+  const searchInput = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    function focusSearch(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || event.repeat ||
+          event.altKey || event.shiftKey || event.ctrlKey === event.metaKey ||
+          event.code !== 'KeyK') return
+      if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], dialog[open]')) return
+      const active = document.activeElement
+      if (active !== searchInput.current && active instanceof HTMLElement &&
+          (active.isContentEditable || active.matches('input, textarea, select, [role="textbox"]'))) return
+      event.preventDefault()
+      searchInput.current?.focus()
+      searchInput.current?.select()
+    }
+    document.addEventListener('keydown', focusSearch)
+    return () => document.removeEventListener('keydown', focusSearch)
+  }, [])
   const [statusFilter, setStatusFilter] = useState<ProfileViewConfig['status']>('all')
   const [groupFilter, setGroupFilter] = useState<string | null>(null)
   const [tagFilters, setTagFilters] = useState<string[]>([])
@@ -651,6 +669,9 @@ export default function ProfilesPage() {
           />
           <input
             className="field field-compact pl-7"
+            ref={searchInput}
+            aria-keyshortcuts="Control+k Meta+k"
+            title={t('Focus profile search (Ctrl+K or ⌘K)')}
             placeholder={t('Search name or ID')}
             value={search}
             onChange={(event) => setSearch(event.target.value)}
