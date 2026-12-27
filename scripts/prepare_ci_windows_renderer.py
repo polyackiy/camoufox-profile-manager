@@ -26,6 +26,8 @@ class RendererNotStable(RuntimeError):
 async def prepare_renderer(output_directory: Path) -> list[dict]:
     output_directory.mkdir(parents=True, exist_ok=True)
     records = []
+    previous_png = None
+    cold_transition = False
     with tempfile.TemporaryDirectory(prefix="cpm-ci-native-renderer-") as temporary:
         with serve_local_sites() as sites:
             for number in range(1, 4):
@@ -63,19 +65,22 @@ async def prepare_renderer(output_directory: Path) -> list[dict]:
                 save_canvas_diagnostic(output_directory, number, png, record)
                 hashes = [entry["pngHash"] for entry in records]
                 print(f"Native renderer preflight {number}: {hashes[-1]}", flush=True)
-                if number == 2 and hashes[0] != hashes[1]:
+                # The short hashes are display labels. Compare complete PNG data URLs.
+                converged = previous_png is not None and png == previous_png
+                previous_png = png
+                if number == 2 and not converged:
+                    cold_transition = True
                     print(
                         "::warning::Cold Windows native canvas changed on the second draw; "
                         "baseline PNGs and hashes are retained in renderer preflight artifacts.",
                         flush=True,
                     )
-                converged = len(hashes) >= 2 and hashes[-1] == hashes[-2]
                 (output_directory / "summary.json").write_text(
                     json.dumps(
                         {
                             "converged": converged,
                             "hashes": hashes,
-                            "coldTransition": len(hashes) >= 2 and hashes[0] != hashes[1],
+                            "coldTransition": cold_transition,
                             "engineVersion": records[-1]["engineVersion"],
                             "maxLaunches": 3,
                             "requiredConsecutiveMatches": 2,

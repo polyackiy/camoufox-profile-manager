@@ -12,12 +12,18 @@ from tests.browser.support import LocalSites
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "hashes,expected_launches,cold_transition",
-    [(["cold", "warm", "warm"], 3, True), (["warm", "warm"], 2, False)],
+    "drawings,hashes,cold_transition",
+    [
+        (["cold", "warm", "warm"], ["a", "b", "b"], True),
+        # Identical diagnostic labels must never hide a change in the actual PNG.
+        (["cold", "warm", "warm"], ["a", "a", "a"], True),
+        (["warm", "warm"], ["b", "b"], False),
+    ],
 )
 async def test_preflight_requires_last_two_matches_keeps_every_baseline_and_warns(
-    monkeypatch, tmp_path, capsys, hashes, expected_launches, cold_transition
+    monkeypatch, tmp_path, capsys, drawings, hashes, cold_transition
 ):
+    expected_launches = len(drawings)
     calls = []
 
     async def capture(profile, url, **kwargs):
@@ -25,7 +31,7 @@ async def test_preflight_requires_last_two_matches_keeps_every_baseline_and_warn
         assert url == "http://127.0.0.1:1234/"
         return (
             {"pngHash": hashes[len(calls) - 1], "engineVersion": "153.0"},
-            "data:image/png;base64," + base64.b64encode(b"synthetic-png").decode(),
+            "data:image/png;base64," + base64.b64encode(drawings[len(calls) - 1].encode()).decode(),
         )
 
     monkeypatch.setattr(preflight, "capture_native_canvas", capture)
@@ -45,7 +51,7 @@ async def test_preflight_requires_last_two_matches_keeps_every_baseline_and_warn
     assert summary["maxLaunches"] == 3
     assert ("::warning::" in capsys.readouterr().out) is cold_transition
     for number in range(1, expected_launches + 1):
-        assert (tmp_path / f"launch-{number}.png").read_bytes() == b"synthetic-png"
+        assert (tmp_path / f"launch-{number}.png").read_bytes() == drawings[number - 1].encode()
         assert (
             json.loads((tmp_path / f"launch-{number}.json").read_text())["pngHash"]
             == hashes[number - 1]
@@ -62,7 +68,7 @@ async def test_nonconvergent_renderer_hard_fails_after_three_and_retains_evidenc
         calls.append(profile)
         return (
             {"pngHash": str(len(calls)), "engineVersion": "153.0"},
-            "data:image/png;base64,c3ludGhldGlj",
+            "data:image/png;base64," + base64.b64encode(str(len(calls)).encode()).decode(),
         )
 
     monkeypatch.setattr(preflight, "capture_native_canvas", capture)
