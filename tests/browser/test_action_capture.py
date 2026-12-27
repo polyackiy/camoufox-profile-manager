@@ -543,10 +543,10 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
 
     async def exercise_actions(source, target):
         await source.bring_to_front()
-        # On cold Intel Mac runners the extension can acknowledge arming
+        # On cold Mac runners the extension can acknowledge arming
         # while delivery of the first isolated input is still stalled. Give
         # browser startup time to settle before sending any test input.
-        if platform.system() == "Darwin" and platform.machine() == "x86_64":
+        if platform.system() == "Darwin":
             await asyncio.sleep(12)
         await source.locator("#go").click()
         await target.wait_for_function("document.body.dataset.clicks === '1'", timeout=8_000)
