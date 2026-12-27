@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from camoufox_pm.api.principal import Principal
 
     from .action_capture_channel import CaptureBinding
-    from .action_sync import ActionRun
+    from .action_sync import ActionRun, FollowerStatus
     from .browser_session import BrowserSession
     from .profile_manager import ProfileManager
 
@@ -35,6 +35,15 @@ class ControllerStatus:
     binding: CaptureBinding | None
     reason: str | None
     uncertain: bool
+    followers: tuple[FollowerStatus, ...]
+
+    @property
+    def partial(self) -> bool:
+        """Only report differing acknowledgements after all dispatches settle."""
+        return (
+            self.phase in ("stopped", "failed")
+            and len({f.last_acknowledged for f in self.followers}) > 1
+        )
 
 
 @dataclass(slots=True)
@@ -50,6 +59,7 @@ class _Attempt:
     task: asyncio.Task[None] | None = None
     run: ActionRun | None = None
     uncertain: bool = False
+    followers: tuple[FollowerStatus, ...] = ()
 
     def request_stop(self, reason: str) -> None:
         if self.phase in ("draining", "stopped", "failed"):
@@ -65,6 +75,7 @@ class _Attempt:
     def finished(self, task: asyncio.Task[None]) -> None:
         if self.run is not None:
             self.uncertain = self.run.uncertain
+            self.followers = self.run.followers
             self.reason = self.reason or self.run.reason
             self.run = None
         failed = not task.cancelled() and task.exception() is not None
@@ -152,7 +163,8 @@ class ActionController:
             attempt.follower_ids,
             attempt.binding,
             attempt.reason or (run.reason if draining and run is not None else None),
-            attempt.uncertain or (attempt.run is not None and attempt.run.uncertain),
+            attempt.uncertain or (run is not None and run.uncertain),
+            run.followers if run is not None else attempt.followers,
         )
 
     async def start(

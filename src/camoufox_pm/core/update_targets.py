@@ -275,18 +275,22 @@ class VerifiedTargetClient:
                         )
                     return iter([cached.read_bytes()])
 
-            updater = Updater(
-                str(self.metadata_dir),
-                self.metadata_base_url,
-                target_base_url=self.target_base_url,
-                config=UpdaterConfig(max_root_rotations=32, max_delegations=16),
-                fetcher=OfflineFetcher() if offline else None,
-                bootstrap=bootstrap,
-            )
-            updater.refresh()
-            _metadata_permissions(self.metadata_dir, protect=True)
-            target = updater.get_targetinfo(target_path)
-            _metadata_permissions(self.metadata_dir, protect=True)
+            # TUF may persist root history before refresh fails. Protect those
+            # entries even on errors so the next attempt can validate the cache.
+            try:
+                updater = Updater(
+                    str(self.metadata_dir),
+                    self.metadata_base_url,
+                    target_base_url=self.target_base_url,
+                    config=UpdaterConfig(max_root_rotations=32, max_delegations=16),
+                    fetcher=OfflineFetcher() if offline else None,
+                    bootstrap=bootstrap,
+                )
+                updater.refresh()
+                _metadata_permissions(self.metadata_dir, protect=True)
+                target = updater.get_targetinfo(target_path)
+            finally:
+                _metadata_permissions(self.metadata_dir, protect=True)
             if target is None:
                 raise UpdateVerificationError("Target is absent from authenticated metadata")
             if type(target.length) is not int or not 0 < target.length <= policy.max_target_bytes:

@@ -15,6 +15,7 @@ from playwright.async_api import Error
 
 from camoufox_pm.core.browser_session import BrowserSessionManager
 from camoufox_pm.core.models import Profile, ProxyConfig
+from camoufox_pm.core.workflows import navigate_once
 from tests.browser.support import offline_launch
 from tests.support.proxy_protocols import certificates, proxy_fixture
 
@@ -99,8 +100,8 @@ async def test_real_browser_both_destinations_refusal_and_cleanup(tmp_path, prot
         try:
             page = await session.camoufox.browser.new_page()
             for scheme, port in [("http", fixture.http_port), ("https", fixture.https_port)]:
-                response = await page.goto(
-                    f"{scheme}://cpm-origin.invalid:{port}/proof", timeout=15000
+                response = await navigate_once(
+                    page, f"{scheme}://cpm-origin.invalid:{port}/proof", timeout=15000
                 )
                 assert response.status == 200
                 assert await page.inner_text("body") == "CPM_PROXY_PROTOCOL_PROOF"

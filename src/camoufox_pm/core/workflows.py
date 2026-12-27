@@ -7,6 +7,7 @@ from datetime import datetime
 from uuid import uuid4
 
 from loguru import logger
+from playwright.async_api import Response
 
 from camoufox_pm.api.principal import Principal
 from camoufox_pm.config import get_settings
@@ -59,6 +60,54 @@ async def workflow_owner(storage, actor, session_hash=None):
         ):
             raise WorkflowDenied("Workflow access denied.")
     return {"kind": actor.kind, "username": actor.username, "user_id": user["id"] if user else None}
+
+
+async def navigate_once(page, url, **options):
+    """Distinguish a proxy challenge from the committed response without replay."""
+    if not hasattr(page, "on"):
+        return await page.goto(url, **options)
+
+    # Camoufox can expose the HTTP proxy challenge and the authenticated
+    # GET as separate navigation responses with no redirected_from link.
+    # Require exactly this pair before the only main-frame commit.
+    responses: list[Response] = []
+    commits: list[int] = []
+
+    def observe(response):
+        if (
+            len(responses) < 3
+            and response.request.is_navigation_request()
+            and response.frame is page.main_frame
+        ):
+            responses.append(response)
+
+    def committed(frame):
+        if frame is page.main_frame and len(commits) < 2:
+            commits.append(len(responses))
+
+    page.on("response", observe)
+    try:
+        page.on("framenavigated", committed)
+        try:
+            result = await page.goto(url, **options)
+        finally:
+            page.remove_listener("framenavigated", committed)
+    finally:
+        page.remove_listener("response", observe)
+
+    if (
+        result is not None
+        and result.status == 407
+        and commits == [2]
+        and len(responses) == 2
+        and responses[0] is result
+        and "proxy-authenticate" in result.headers
+        and responses[1].status == 200
+        and result.url == responses[1].url == page.url == url
+        and result.request.method == responses[1].request.method == "GET"
+    ):
+        return responses[1]
+    return result
 
 
 class WorkflowEngine:
@@ -427,7 +476,9 @@ class WorkflowEngine:
                                 row["conflict_reason"] = "startup_tab_changed"
                                 raise WorkflowConflict()
                             response = await asyncio.wait_for(
-                                page.goto(step.url, wait_until="domcontentloaded", timeout=45000),
+                                navigate_once(
+                                    page, step.url, wait_until="domcontentloaded", timeout=45000
+                                ),
                                 50,
                             )
                             if response is not None and response.status >= 400:

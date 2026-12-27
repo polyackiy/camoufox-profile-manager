@@ -47,3 +47,32 @@ The profile option still changes a privacy tradeoff: disabling site/session nois
 makes canvas output easier to correlate across sites. Native rendering changes
 are a separate limitation, not a reason to silently regenerate the profile's
 stored screen, GPU, CPU or font identity.
+
+## Repeat the cold control on physical Windows
+
+The [0.7.3 preparation job](https://github.com/polyackiy/camoufox-profile-manager/actions/runs/51777291084/job/160068280508)
+on Windows Server 2025 (image `windows-2025-vs2026`, version `20261213.340.1`)
+still observed the transition in Playwright Firefox 153.0. The three data URL
+hash prefixes were `3c8c739b65a94186`, `66169d833c4b14a8`, `66169d833c4b14a8`.
+The last two launches converged and the manager checks passed. The preflight
+and strict control now compare the complete PNG data URLs. The short hashes
+identify drawings in logs.
+
+On a clean physical Windows installation, run the following in PowerShell from
+the repository root before opening Firefox, Camoufox or the manager. Skip the
+CI preflight because it would consume the first launch.
+
+```powershell
+uv sync --locked --extra dev --extra sync --python 3.12
+uv run --no-sync playwright install firefox
+$env:CPM_NATIVE_CANVAS_CONTROL = "1"
+$env:CPM_CANVAS_DIAGNOSTIC_DIR = Join-Path $env:TEMP ("cpm-canvas-" + [guid]::NewGuid())
+$env:CPM_CANVAS_DIAGNOSTIC_DIR
+uv run --no-sync pytest tests/browser/test_native_canvas_control.py -m browser --no-network
+```
+
+A drift failure after both captures is evidence. Preserve both `launch-*.png`
+and `launch-*.json` pairs from the printed directory. Record the Git revision,
+Windows build, GPU driver version and display scaling alongside the result.
+Check for personal details before sharing. A second run on this host measures
+a previously used renderer, even with a fresh Firefox profile.

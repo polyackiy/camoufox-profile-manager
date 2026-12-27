@@ -8,6 +8,20 @@ start. The opt-in disposable [capture feasibility tests](action-capture-feasibil
 implement the first boundary below; production admission and controller gates
 remain required before the feature can be enabled.
 
+## Internal controller status
+
+The originating administrator can inspect one in-memory status per follower.
+Each entry records the profile ID, the last acknowledged sequence (zero before
+the first acknowledgement), any sequence in flight and whether the outcome is
+uncertain. An acknowledgement only confirms the playback adapter returned.
+Check the site separately before deciding whether an action took effect.
+
+After drain, different last acknowledgements set `partial`. Equal values can
+still accompany an uncertain send. A transport failure stops admission before
+another waiting follower can dispatch. Neither condition triggers a retry.
+The per-follower snapshot survives teardown without retaining event contents.
+There is no public controller endpoint.
+
 ## Product scope
 
 One explicitly chosen local leader and a reviewed list of local followers form a
@@ -220,6 +234,15 @@ Regions inside frames or shadow trees, right-to-left scrolling, snap points,
 and direct hits that could hide a closed shadow root fall outside this scope.
 If an inner region reaches its limit and the browser starts scrolling an
 outer region, that chained movement stays local to the leader.
+
+During rapid scrolling each follower can combine consecutive packets at the
+tail of its waiting queue. The point, unit, region geometry and active axes
+must match. The next movement must start exactly at the previous endpoint
+and continue in the same direction. Combined movement stays within the
+2,000-pixel limit per axis. The first starting position and deadlines stay in
+force. The last sequence is acknowledged only after the combined send returns.
+Clicks, reversals and work already taken for preflight stay separate. If any
+follower cannot accept a packet, the whole group stops before enqueueing it.
 
 The prepared session has an explicit, internal recovery command. It rechecks
 the originating administrator cookie and the reviewed cohort's leases, revokes

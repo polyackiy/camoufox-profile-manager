@@ -3,6 +3,13 @@
 This is a rough, non-binding plan. Priorities may change based on feedback.
 Track progress in [GitHub Issues](https://github.com/polyackiy/camoufox-profile-manager/issues).
 
+## Current release
+
+[0.7.3](https://github.com/polyackiy/camoufox-profile-manager/releases/tag/v0.7.3)
+adds live profile lists, launch-time exit IPs, browser selection and backup
+deduplication. Back up the data directory before upgrading. Returning to 0.7.2
+requires restoring that backup. See the [changelog](../CHANGELOG.md) for details.
+
 ## Delivery in 0.7.0
 
 The [0.7.0 changelog](../CHANGELOG.md#070---2026-11-06) covers the combined

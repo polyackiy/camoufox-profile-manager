@@ -735,6 +735,58 @@ def test_ambiguous_browser_observer_exports_only_closed_categories(monkeypatch, 
     assert "private" not in str(report) and "4242" not in str(report)
 
 
+@pytest.mark.parametrize("vanished", [True, False])
+def test_ambiguous_browser_observer_retains_racing_candidate(monkeypatch, vanished):
+    from camoufox import multiversion
+
+    monkeypatch.setattr(multiversion, "get_active_path", lambda: None)
+
+    def interrupted():
+        if vanished:
+            raise harness.psutil.NoSuchProcess(4242)
+        raise harness.psutil.AccessDenied(4242)
+
+    process = SimpleNamespace(
+        name=lambda: "firefox.exe",
+        cmdline=lambda: ["private executable"],
+        parents=interrupted,
+        exe=lambda: "/private/native/firefox.exe",
+    )
+    monkeypatch.setattr(harness, "_PROCESSES", [])
+    monkeypatch.setattr(harness.psutil, "process_iter", lambda: iter([process]))
+    report = {}
+    harness.record_ambiguous_browser_checks(report, native_control="/private/native/firefox.exe")
+    assert report["browser_process_checks"] == [
+        {
+            "result": "ambiguous",
+            "engine": "native_control",
+            "details": "process_exited" if vanished else "inspection_unavailable",
+        }
+    ]
+
+
+def test_browser_observer_continues_past_denied_candidates(monkeypatch):
+    def denied():
+        raise harness.psutil.AccessDenied(4242)
+
+    blocked = SimpleNamespace(name=denied)
+    process = SimpleNamespace(
+        name=lambda: "firefox.exe",
+        cmdline=lambda: ["private executable"],
+        parents=lambda: [],
+        status=lambda: "private status",
+    )
+    monkeypatch.setattr(harness, "_PROCESSES", [])
+    monkeypatch.setattr(harness.psutil, "process_iter", lambda: iter([blocked] * 10 + [process]))
+    report = {}
+    harness.record_ambiguous_browser_checks(report)
+    assert [item["result"] for item in report["browser_process_checks"]] == [
+        "ambiguous",
+        "inspection_unavailable",
+    ]
+    assert "private" not in str(report) and "4242" not in str(report)
+
+
 def test_ambiguous_browser_observer_caps_candidates_and_does_not_signal(monkeypatch):
     process = SimpleNamespace(
         name=lambda: "camoufox",
@@ -823,3 +875,31 @@ def test_installed_observation_rejects_missing_driver_identity_without_replay(
     with pytest.raises(AssertionError):
         harness.observe(SimpleNamespace(call=call), "target", "http://local", "first")
     assert calls == ["/profiles/target/launch", "/browsers/close-all"]
+
+
+@pytest.mark.parametrize(
+    "changed", [None, "manager", "version", "state", "installed", "executable_path"]
+)
+def test_installed_sync_checks_the_paired_build_without_reporting_paths(changed, monkeypatch):
+    from camoufox import browser_pin
+
+    from camoufox_pm import __version__
+
+    monkeypatch.setattr(browser_pin, "load_pin", lambda: SimpleNamespace(spec="159.0-beta.44"))
+    manager = {"version": __version__}
+    browser = {"version": "159.0-beta.44", "installed": True, "state": "ready"}
+    responses = {"/system/info": manager, "/system/browser": browser}
+    device = SimpleNamespace(call=lambda path: {"data": responses[path]})
+    if changed:
+        if changed == "manager":
+            manager["version"] = "different"
+        else:
+            browser[changed] = "private-path"
+        with pytest.raises(RuntimeError, match="acceptance build") as error:
+            harness.verified_build_pair(device)
+        assert "private-path" not in str(error.value)
+    else:
+        assert harness.verified_build_pair(device) == {
+            "manager_version": __version__,
+            "browser_version": "159.0-beta.44",
+        }

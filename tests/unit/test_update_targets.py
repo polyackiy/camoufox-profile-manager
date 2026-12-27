@@ -227,7 +227,8 @@ def test_real_tuf_preserves_metadata_replay_protection(signed_repository, policy
     assert (client.metadata_dir / "timestamp.json").read_bytes() == persisted
 
 
-def test_real_tuf_root_key_rotation(signed_repository, policy):
+@pytest.mark.parametrize("missing_signature", [None, "old", "new"])
+def test_real_tuf_root_key_rotation(signed_repository, policy, missing_signature):
     from securesystemslib.signer import CryptoSigner
     from tuf.api.metadata import Metadata
 
@@ -238,6 +239,15 @@ def test_real_tuf_root_key_rotation(signed_repository, policy):
     for role in ("root", "targets", "snapshot", "timestamp"):
         root.signed.revoke_key(old_signer.public_key.keyid, role)
         root.signed.add_key(new_signer.public_key, role)
+    if missing_signature:
+        root.sign(new_signer if missing_signature == "old" else old_signer)
+        files["/metadata/2.root.json"] = root.to_bytes()
+        with pytest.raises(UpdateVerificationError, match="TUF"):
+            client.download("manager.zip", policy)
+        assert not (client.metadata_dir / "root_history" / "2.root.json").exists()
+        assert not list(client.staging_dir.glob("verified-update-*"))
+
+    # Completing the ceremony must work without clearing the client's trust history.
     root.sign(old_signer)
     root.sign(new_signer, append=True)
     files["/metadata/2.root.json"] = root.to_bytes()
@@ -245,7 +255,11 @@ def test_real_tuf_root_key_rotation(signed_repository, policy):
         metadata = Metadata.from_bytes(files[f"/metadata/{name}.json"])
         metadata.sign(new_signer)
         files[f"/metadata/{name}.json"] = metadata.to_bytes()
-    assert client.download("manager.zip", policy).path.is_file()
+    verified = client.download("manager.zip", policy)
+    assert verified.path.is_file()
+    files.clear()
+    recovered = client.download("manager.zip", policy, offline=True, cached_target=verified.path)
+    assert recovered.hashes == verified.hashes
     assert Metadata.from_file(str(client.metadata_dir / "root.json")).signed.version == 2
 
 

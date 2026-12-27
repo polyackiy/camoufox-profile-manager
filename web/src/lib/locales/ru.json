@@ -57,6 +57,7 @@
   "Export failed": "Ошибка экспорта",
   "Import finished with errors": "Импорт завершён с ошибками",
   "Import failed": "Ошибка импорта",
+  "Focus profile search (Ctrl+K or ⌘K)": "Перейти к поиску профилей (Ctrl+K или ⌘K)",
   "Search name or ID": "Поиск по названию или ID",
   "Search profiles": "Поиск профилей",
   "Filter by status": "Фильтр по статусу",

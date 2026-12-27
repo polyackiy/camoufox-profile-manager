@@ -88,6 +88,9 @@ jobs:
       - name: Test desktop UI contracts
         working-directory: .
         run: uv run python web/tests/stage_one_ui.py
+      - name: Profile search, live updates and draft preservation
+        working-directory: .
+        run: uv run python web/tests/profile_live_updates_ui.py
       - name: Browser download authentication UI contracts
         working-directory: .
         run: uv run python web/tests/browser_download_auth_ui.py

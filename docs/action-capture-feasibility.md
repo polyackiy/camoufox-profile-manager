@@ -82,6 +82,19 @@ SDK startup; host authentication/arming deadlines and the 120-second capture
 lifetime are separate. This is not a claim that underlying SDK/OS launch stalls
 have been repaired.
 
+## Long sessions and rapid input
+
+The frozen-host controller case sends a click and more than 64 accepted
+scroll packets. It waits for the leader's native scroll end and checks the
+follower position after each gesture. The test list has enough space for
+line-based wheel input on Camoufox 159.
+
+The separate `controller-fast` case sends wheel input at 60 ms intervals
+without waiting for playback. It requires more than 64 accepted packets,
+matching final positions and a clean stop. Both cases run in the frozen-host
+matrix. With the same host and acceptance environment, select only the rapid
+case with `-k controller-fast`. Neither case simulates a physical trackpad.
+
 ## Physical wheel and trackpad
 
 Run this from a desktop session with the same paired browser and the frozen

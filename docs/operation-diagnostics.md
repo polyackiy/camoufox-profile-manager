@@ -211,7 +211,11 @@ An absent process and unavailable inspection have separate fixed results. This
 post-failure snapshot exports no PID, birth time, name, commandline, path or URL;
 it never authorizes signals or changes the production quiescence decision.
 `outside_current_ancestry` includes possible orphans and is not proof that a
-process was unrelated at the time of refusal. Exits can race the observation.
+process was unrelated at the time of refusal. Once ambiguity is observed, a
+race during metadata collection retains that result with a fixed `details`
+label of `process_exited` or `inspection_unavailable`. Earlier inspection
+failures do not stop the scan. They add one `inspection_unavailable` entry
+if space remains after recording ambiguous candidates.
 
 Installed acceptance also records the same bounded observation immediately after
 each synthetic profile close. Executable comparisons produce only fixed

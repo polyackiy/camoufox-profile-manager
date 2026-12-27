@@ -57,6 +57,7 @@
   "Export failed": "导出失败",
   "Import finished with errors": "导入完成，但存在错误",
   "Import failed": "导入失败",
+  "Focus profile search (Ctrl+K or ⌘K)": "聚焦配置搜索框（Ctrl+K 或 ⌘K）",
   "Search name or ID": "搜索名称或 ID",
   "Search profiles": "搜索配置",
   "Filter by status": "按状态筛选",

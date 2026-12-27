@@ -138,6 +138,7 @@ async def test_wheel_preflight_that_outlives_the_deadline_cannot_dispatch():
         release.set()
         assert await run.stop(timeout=1)
     send.assert_not_awaited()
+    assert not run.followers[0].uncertain and not run.uncertain
 
 
 @pytest.mark.asyncio
@@ -480,5 +481,160 @@ async def test_cancelling_start_at_authorization_completion_does_not_arm_capture
         assert not run.running
         assert not submit(run, 1)
         dispatch.assert_not_awaited()
+    finally:
+        assert await run.stop(timeout=1)
+
+
+@pytest.mark.asyncio
+async def test_immediate_send_failure_fences_other_ready_followers_before_done_callbacks():
+    from camoufox_pm.core.action_sync import FollowerStatus
+
+    attempts = []
+
+    async def dispatch(index, item):
+        attempts.append((index, item.sequence))
+        raise OSError("no acknowledgement")
+
+    _, run, _, _, _ = prepare(partial(dispatch, 0), partial(dispatch, 1))
+    try:
+        assert await run.start()
+        assert submit(run, 1)
+        assert submit(run, 2)
+        await asyncio.wait_for(run.stopped.wait(), 1)
+        assert attempts == [(0, 1)]
+        assert run.reason == "dispatch_failed"
+        assert run.uncertain
+        assert run.followers == (
+            FollowerStatus("follower-0", uncertain=True),
+            FollowerStatus("follower-1"),
+        )
+    finally:
+        assert await run.stop(timeout=1)
+
+
+def submit_scroll(run, seq, start, end, **changes):
+    value = {
+        **scroll_event(delta=1 if end > start else -1),
+        "sequence": seq,
+        "scroll_before": [0, start],
+        "scroll_after": [0, end],
+        "scroll_size": [300, 150, 300, 10000],
+        **changes,
+    }
+    return run.submit(value, signed(value))
+
+
+@pytest.mark.asyncio
+async def test_scroll_burst_only_extends_waiting_work_and_preserves_click_order():
+    entered, release, completed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    seen = [[], []]
+
+    async def dispatch(index, action):
+        seen[index].append(action)
+        if index == 0 and action.sequence == 1:
+            entered.set()
+            await release.wait()
+        if all(events and events[-1].sequence == 102 for events in seen):
+            completed.set()
+
+    _, run, _, _, _ = prepare(partial(dispatch, 0), partial(dispatch, 1), capacity=2)
+    try:
+        assert await run.start()
+        assert submit_scroll(run, 1, 0, 1)
+        await asyncio.wait_for(entered.wait(), 1)
+        for seq in range(2, 102):
+            assert submit_scroll(run, seq, seq - 1, seq)
+        assert submit(run, 102)
+        release.set()
+        await asyncio.wait_for(completed.wait(), 1)
+        for events in seen:
+            assert [item.sequence for item in events] == [1, 101, 102]
+            assert events[0].after == events[1].before == (0, 1)
+            assert events[1].after == (0, 101)
+        assert all(f.last_acknowledged == 102 for f in run.followers)
+    finally:
+        release.set()
+        assert await run.stop(timeout=1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "start,end,changes",
+    [
+        (25, 0, {}),
+        (26, 50, {}),
+        (25, 2001, {}),
+        (25, 50, {"delta_mode": 1}),
+        (25, 50, {"x": 21}),
+        (25, 50, {"scroll_rect": [11, 20, 300, 150]}),
+        (25, 50, {"scroll_size": [300, 150, 300, 10001]}),
+        (25, 50, {"delta_x": 1, "scroll_after": [1, 50]}),
+    ],
+)
+async def test_scroll_boundaries_still_overflow_a_full_queue(start, end, changes):
+    dispatch = AsyncMock()
+    _, run, _, _, _ = prepare(dispatch, capacity=1)
+    try:
+        assert await run.start()
+        size = [300, 150, 400, 10000]
+        changes.setdefault("scroll_size", size)
+        assert submit_scroll(run, 1, 0, 25, scroll_size=size)
+        assert not submit_scroll(run, 2, start, end, **changes)
+        assert run.reason == "overflow"
+        await asyncio.wait_for(run.stopped.wait(), 1)
+        dispatch.assert_not_awaited()
+    finally:
+        assert await run.stop(timeout=1)
+
+
+@pytest.mark.asyncio
+async def test_scroll_merge_keeps_first_deadline_and_drops_pending_tail_on_stop():
+    from dataclasses import replace
+
+    from camoufox_pm.core.action_sync import Scroll, _FollowerQueue
+
+    first = Scroll(1, 20, 30, 0, (0, 0), (0, 20), (300, 150, 300, 900), (10, 20, 300, 150), 500)
+    second = replace(first, sequence=2, before=first.after, after=(0, 50), expires_ms=800)
+    queue = _FollowerQueue(1)
+    queue.append(first, 1.0)
+    queue.append(second, 1.3)
+    pending = await queue.take()
+    assert pending.deadline == 1.0
+    assert pending.action == replace(first, sequence=2, after=second.after)
+    queue.append(replace(second, sequence=3, before=second.after, after=(0, 90)), 1.4)
+    assert pending.action.after == second.after
+    queue.close()
+    assert await queue.take() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["prepare", "authorize"])
+async def test_failed_preflight_fences_other_ready_followers(stage):
+    calls = 0
+    send = AsyncMock()
+
+    async def authorize(_sessions):
+        nonlocal calls
+        calls += 1
+        if stage == "authorize" and calls == 2:
+            raise OSError("authority unavailable")
+        return True
+
+    async def preflight(index, _item):
+        if stage == "prepare" and index == 0:
+            raise RuntimeError("tab unavailable")
+        return send
+
+    _, run, _, _, _ = prepare(
+        partial(preflight, 0), partial(preflight, 1), authorize=authorize, use_preflight=True
+    )
+    try:
+        assert await run.start()
+        assert submit(run, 1)
+        await asyncio.wait_for(run.stopped.wait(), 1)
+        send.assert_not_awaited()
+        assert run.reason == ("authority_lost" if stage == "authorize" else "dispatch_failed")
+        assert not run.uncertain
+        assert all(not status.uncertain for status in run.followers)
     finally:
         assert await run.stop(timeout=1)

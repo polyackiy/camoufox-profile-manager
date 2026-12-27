@@ -5,6 +5,24 @@ completed checks from environments and guarantees that remain unverified.
 Passing cryptographic tests does not prove that every browser session migrates
 correctly, and does not constitute an external human cryptographic audit.
 
+## Installed pair checks
+
+The [December 24 installed run](https://github.com/polyackiy/camoufox-profile-manager/actions/runs/51672986626)
+at merge revision `1587c8178c6d70637a1fcf4e8bc013f9dc6a8754` produced eight
+passing reports. Ubuntu 22.04, Windows Server 2022 and both macOS 15 architectures
+each exercised the encrypted file vault and native vault. The Linux native run
+also exercised Secret Service unavailability. Each pair shared a host and OS
+account. These reports predate the explicit version checks below.
+
+For new runs, compare `manager_version` and `browser_version` alongside
+`revision`, platform and vault. The harness checks each installation against
+the build version and wrapper pin on startup and after restarts. A custom
+executable selection or a browser that is still preparing fails the check.
+Only use reports with `passed: true`. The versions identify the configured
+pair and do not authenticate package bytes. Separate physical machines,
+enterprise credential prompts and external review remain open under
+[#90](https://github.com/polyackiy/camoufox-profile-manager/issues/90).
+
 ## Recorded CI evidence
 
 The [sync protocol run](https://github.com/polyackiy/camoufox-profile-manager/actions/runs/38456215805)

@@ -103,6 +103,7 @@
     const eventTarget = eventHit === hit ? target : wheelRegion(eventHit, deltaX, deltaY);
     const now = performance.now();
     const samePoint = wheel && !wheel.event.defaultPrevented && wheel.until > now &&
+      (wheel.resumeUntil === null || now < wheel.resumeUntil) &&
       wheel.point.x === point.x && wheel.point.y === point.y &&
       wheel.point.width === point.width && wheel.point.height === point.height;
     // A perpendicular tick with nowhere to scroll must not cancel an already
@@ -121,15 +122,22 @@
       (Math.sign(wheel.deltaY) === Math.sign(deltaY) || wheelTarget(hit, 0, 1) === null);
     if (continuing) {
       wheel.event = event;
+      const current = wheelPosition(target);
+      wheel.pendingFrame = current.every((v, i) => v === wheel.tickStart[i]);
+      wheel.tickStart = current;
+      wheel.overlapping = true;
+      wheel.resumeUntil = null;
       wheel.deltaX = deltaX;
       wheel.deltaY = deltaY;
       wheel.until = now + WHEEL_WINDOW_MS;
       return;
     }
     flushWheel();
+    const tickStart = wheelPosition(target);
     wheel = {
       point, event, deltaX, deltaY, mode, target, size: wheelSize(target), rect: wheelRect(target),
-      before: wheelPosition(target), observed: null, until: now + WHEEL_WINDOW_MS,
+      tickStart, before: tickStart, observed: null, until: now + WHEEL_WINDOW_MS,
+      overlapping: false, pendingFrame: false, resumeUntil: null,
     };
   }
 
@@ -137,12 +145,17 @@
     if (!wheel || wheel.event.defaultPrevented || !event.isTrusted ||
         event.target !== (wheel.target === document.scrollingElement ? document : wheel.target) ||
         performance.now() >= wheel.until) return;
+    if (wheel.resumeUntil !== null && performance.now() >= wheel.resumeUntil) {
+      wheel = null;
+      return;
+    }
     const position = wheelPosition(wheel.target);
     if (position.some((offset, axis) => {
       const delta = offset - wheel.before[axis];
       const input = axis === 0 ? wheel.deltaX : wheel.deltaY;
       return delta && Math.sign(delta) !== Math.sign(input);
     })) return;
+    wheel.resumeUntil = null;
     wheel.observed = position;
     if (wheelTimer === null) wheelTimer = setTimeout(flushWheel, WHEEL_BATCH_MS);
   }
@@ -155,7 +168,25 @@
 
   function onScrollEnd(event) {
     if (wheel && event.target === (wheel.target === document.scrollingElement ? document : wheel.target)) {
-      finishWheel(event);
+      if (!event.isTrusted) return;
+      // Gecko may deliver the final subpixel motion and scrollend of the
+      // previous notch just after the next trusted wheel. Flush that endpoint
+      // and limit a moving overlap to one batch. If the new notch has
+      // not moved at all, its first frame can still arrive until the
+      // original wheel deadline. A scrollend never renews that deadline.
+      const now = performance.now();
+      const overlapping = wheel.overlapping;
+      const unmoved = wheelPosition(wheel.target).every((v, i) => v === wheel.tickStart[i]);
+      onScroll(event);
+      flushWheel();
+      if (wheel && !wheel.event.defaultPrevented && now < wheel.until && (overlapping || unmoved)) {
+        wheel.overlapping = false;
+        // Two notches before either frame can yield separate scrollends.
+        wheel.resumeUntil = unmoved || wheel.pendingFrame ? null : now + WHEEL_BATCH_MS;
+        wheel.pendingFrame = false;
+      } else {
+        wheel = null;
+      }
     }
   }
 

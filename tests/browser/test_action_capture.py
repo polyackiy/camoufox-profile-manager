@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import platform
 import queue
 import time
 import zipfile
@@ -25,7 +26,7 @@ ADD_SCROLL_REGION = """() => {
     region.id = 'scroll-region';
     region.style = 'position:fixed;left:380px;top:230px;width:230px;height:130px;' +
       'overflow:auto;scrollbar-width:none';
-    region.innerHTML = Array.from({length: 100}, (_, i) =>
+    region.innerHTML = Array.from({length: 1000}, (_, i) =>
       `<em style="display:block;height:50px">Ordinary page region · ${i + 1}</em>`).join('');
     region.addEventListener('scroll', () => {region.dataset.movedAt = String(performance.now());});
     document.body.appendChild(region);
@@ -295,9 +296,15 @@ async def confirm_physical_leader(page):
 
 
 async def observe_physical_scroll(page, prompt, direction):
-    previous = await page.evaluate(SCROLL_REGION_POSITION)
-    wheels, _, _ = await page.evaluate(PHYSICAL_SCROLL_COUNTS)
-    await page.locator("#scroll-prompt").evaluate("(node, text) => node.textContent = text", prompt)
+    # Publish the prompt and sample both counters in one event-loop turn.
+    previous, wheels = await page.evaluate(
+        """text => {
+            const region = document.querySelector('#scroll-region');
+            document.querySelector('#scroll-prompt').textContent = text;
+            return [region.scrollTop, Number(region.dataset.wheels)];
+        }""",
+        prompt,
+    )
     print(prompt, flush=True)
     await page.wait_for_function(
         """({previous, direction, wheels}) => {
@@ -442,6 +449,7 @@ async def verify_closed_profile_archives(manager, profile_id, evidence, root):
         "logout",
         "recovery",
         "controller",
+        "controller-fast",
         pytest.param(
             "physical",
             marks=pytest.mark.skipif(
@@ -480,7 +488,9 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
     manager = profile_manager
     evidence = CaptureArchiveEvidence()
     scroll_submissions = 0
-    if scenario in ("controller", "recovery"):
+    previous_endpoint = None
+    contiguous = True
+    if scenario in ("controller", "controller-fast", "recovery"):
         read_event = CaptureChannel.read_event
 
         async def record_action(self, submit=None):
@@ -488,11 +498,14 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
                 return await read_event(self)
 
             def record_submission(action, proof):
-                nonlocal scroll_submissions
+                nonlocal scroll_submissions, previous_endpoint, contiguous
                 if not submit(action, proof):
                     return False
                 if action["kind"] == "scroll":
                     scroll_submissions += 1
+                    if previous_endpoint is not None:
+                        contiguous &= previous_endpoint == action["scroll_before"]
+                    previous_endpoint = action["scroll_after"]
                 if scenario == "recovery":
                     evidence.remember_submit(action, proof)
                 return True
@@ -529,16 +542,104 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
         ready.set_result(page)
 
     async def exercise_actions(source, target):
+        await source.bring_to_front()
+        # On cold Mac runners the extension can acknowledge arming
+        # while delivery of the first isolated input is still stalled. Give
+        # browser startup time to settle before sending any test input.
+        if platform.system() == "Darwin":
+            await asyncio.sleep(12)
         await source.locator("#go").click()
         await target.wait_for_function("document.body.dataset.clicks === '1'", timeout=8_000)
-        await source.mouse.move(400, 270)
-        if scenario == "controller":
+        # The button acknowledgement can precede compositor hit testing
+        # for the list. Confirm a stable hover in the actual leader document.
+        await source.locator("#scroll-region").hover()
+        await source.wait_for_function(
+            """() => {
+                const region = document.querySelector('#scroll-region');
+                if (document.visibilityState !== 'visible' || !region.querySelector('em:hover')) {
+                    delete region.dataset.hoverSince;
+                    return false;
+                }
+                region.dataset.hoverSince ??= String(performance.now());
+                return performance.now() - Number(region.dataset.hoverSince) >= 250;
+            }""",
+            timeout=5000,
+        )
+        if scenario == "controller-fast":
+            # Preserve the unpaced load probe separately from channel lifetime.
             for index in range(180):
                 await source.mouse.wheel((0, 2, -2)[index % 3], 9)
                 await asyncio.sleep(0.060)
-                # The browser can coalesce several wheel events into one
-                # accepted movement. Require a long session on every runner.
                 if index >= 89 and scroll_submissions > 64:
+                    break
+            snapshot = await status()
+            assert snapshot is not None
+            if snapshot.phase != "running":
+                pytest.fail(
+                    f"Rapid scroll stopped: reason={snapshot.reason} "
+                    f"admitted={scroll_submissions} contiguous={contiguous} "
+                    f"acked={snapshot.followers[0].last_acknowledged} "
+                    f"uncertain={snapshot.uncertain}",
+                    pytrace=False,
+                )
+        elif scenario == "controller":
+            # One Gecko 159 notch can produce several smooth-scroll packets.
+            # Exercise channel lifetime with separate completed gestures. A
+            # full queue must still stop the group in the overflow tests.
+            await source.evaluate("""() => {
+                const region = document.querySelector('#scroll-region');
+                region.dataset.ends = '0';
+                region.dataset.wheels = '0';
+                region.addEventListener('wheel', event => {
+                    if (event.isTrusted) region.dataset.wheels++;
+                }, {capture: true, passive: true});
+                region.addEventListener('scrollend', () => region.dataset.ends++);
+            }""")
+            for index in range(65):
+                # A notch may produce multiple native scrollend events. Sample
+                # the actual baseline instead of comparing to the loop index.
+                before, ends = await source.evaluate("""() => {
+                    const region = document.querySelector('#scroll-region');
+                    return [region.scrollTop, Number(region.dataset.ends)];
+                }""")
+                previous = scroll_submissions
+                await source.mouse.wheel((0, 2, -2)[index % 3], 100)
+                try:
+                    await source.wait_for_function(
+                        """([before, ends]) => {
+                            const region = document.querySelector('#scroll-region');
+                            return Number(region.dataset.ends) > ends &&
+                                region.scrollTop > before &&
+                                performance.now() - Number(region.dataset.movedAt) > 250;
+                        }""",
+                        arg=[before, ends],
+                        timeout=5000,
+                    )
+                    goal = await source.evaluate(SCROLL_REGION_POSITION)
+                    await target.wait_for_function(
+                        f"goal => Math.abs({SCROLL_REGION_POSITION} - goal) <= 0.5",
+                        arg=goal,
+                        timeout=5000,
+                    )
+                except PlaywrightTimeoutError:
+                    snapshot = await status()
+                    assert snapshot is not None
+                    observed = await source.evaluate("""() => {
+                        const region = document.querySelector('#scroll-region');
+                        return [Number(region.dataset.wheels), Number(region.dataset.ends),
+                                region.scrollTop > 0, region.matches(':hover')];
+                    }""")
+                    pytest.fail(
+                        f"Gesture {index + 1} timed out: phase={snapshot.phase} "
+                        f"wheels={observed[0]} ends={observed[1]} "
+                        f"moved={observed[2]} hovered={observed[3]} "
+                        f"reason={snapshot.reason} admitted={scroll_submissions} "
+                        f"acked={snapshot.followers[0].last_acknowledged} "
+                        f"contiguous={contiguous} uncertain={snapshot.uncertain}",
+                        pytrace=False,
+                    )
+                assert scroll_submissions > previous
+                if scroll_submissions > 64:
                     break
         else:
             await source.mouse.wheel(0, 100)
@@ -566,7 +667,7 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
         await target.evaluate(ADD_SCROLL_REGION)
         if physical:
             await label_physical_window(target, "FOLLOWER")
-        if scenario in ("controller", "physical"):
+        if scenario in ("controller", "controller-fast", "physical"):
             controller = manager.action_controller
             session_id = await controller.prepare(
                 actor,
@@ -606,9 +707,17 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
             assert await controller.stop(actor, session_hash, session_id, pause=not physical)
             result = await asyncio.wait_for(phase("stopped"), 12)
             assert result.reason == ("requested" if physical else "paused")
+            assert not result.partial
+            assert len(result.followers) == 1
+            outcome = result.followers[0]
+            assert outcome.profile_id == follower.id
+            assert outcome.last_acknowledged > 0
+            assert outcome.in_flight is None and not outcome.uncertain
             if physical:
                 previous_counts = await target.evaluate(PHYSICAL_SCROLL_COUNTS)
-                await observe_physical_scroll(source, "Stopped. Scroll down once more.", 1)
+                await observe_physical_scroll(
+                    source, "Stopped. Scroll down once more inside the blue area.", 1
+                )
                 await asyncio.sleep(0.8)
                 assert await target.evaluate(PHYSICAL_SCROLL_COUNTS) == previous_counts
                 assert await target.evaluate(SCROLL_REGION_POSITION) == pytest.approx(

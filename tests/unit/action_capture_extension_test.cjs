@@ -236,6 +236,103 @@ scroller.scrollTop++;
 scroll();
 assert.equal(pending, undefined, 'A perpendicular tick cannot renew the prior gesture');
 assert.equal(contentMessages.length, completedCount);
+// The compositor can advance beyond the last scroll callback before
+// scrollend. The next packet must begin at the actual final position.
+const end = () => listeners.get('scrollend')({isTrusted:true,target:scroller});
+listeners.get('wheel')(wheel);
+scroller.scrollTop += 5;
+scroll();
+scroller.scrollTop += 3;
+end();
+assert.equal(contentMessages.at(-1).scroll_after[1], scroller.scrollTop);
+assert.equal(pending, undefined);
+const finalPosition = scroller.scrollTop;
+listeners.get('wheel')(wheel);
+scroller.scrollTop += 5;
+scroll();
+end();
+assert.equal(contentMessages.at(-1).scroll_before[1], finalPosition);
+const afterEnd = contentMessages.length;
+listeners.get('wheel')(wheel);
+scroller.scrollTop += 3;
+listeners.get('scrollend')({isTrusted:false,target:scroller});
+assert.equal(contentMessages.length, afterEnd);
+clock += 500;
+end();
+assert.equal(contentMessages.length, afterEnd);
+// A queued scrollend can arrive after the next wheel but before its first
+// movement. It must not consume the next gesture or renew its expiry.
+listeners.get('wheel')(wheel);
+end();
+// Under load the first frame of the new notch can take longer than a
+// 40 ms batching interval. Its original 450 ms expiry still applies.
+clock += 90;
+scroller.scrollTop += 5;
+scroll();
+end();
+assert.equal(contentMessages.length, afterEnd + 1);
+assert.equal(contentMessages.at(-1).scroll_after[1], scroller.scrollTop);
+scroller.scrollTop++;
+scroll();
+assert.equal(pending, undefined, 'A completed wheel must not admit subsequent motion');
+listeners.get('wheel')(wheel);
+clock += 400;
+end();
+clock += 60;
+scroller.scrollTop++;
+scroll();
+assert.equal(pending, undefined, 'A stale end cannot renew the capture window');
+// Native trace: wheel B arrives, wheel A advances a final fraction of a
+// pixel and ends, then B starts moving on the next animation frame.
+listeners.get('wheel')(wheel);
+scroller.scrollTop += 5;
+scroll();
+listeners.get('wheel')(wheel);
+clock += 89;
+scroller.scrollTop += 0.375;
+scroll();
+end();
+const boundary = scroller.scrollTop;
+clock += 17;
+scroller.scrollTop += 2;
+scroll();
+assert.equal(typeof pending, 'function', 'A late end must not discard the second notch');
+pending();
+assert.equal(contentMessages.at(-1).scroll_before[1], boundary);
+assert.equal(contentMessages.at(-1).scroll_after[1], boundary + 2);
+end();
+scroller.scrollTop++;
+scroll();
+assert.equal(pending, undefined);
+listeners.get('wheel')(wheel);
+scroller.scrollTop++;
+scroll();
+listeners.get('wheel')(wheel);
+scroller.scrollTop += 0.25;
+end();
+const afterOverlap = contentMessages.length;
+clock += 41;
+scroller.scrollTop++;
+scroll();
+assert.equal(pending, undefined, 'Only the adjacent batch may continue after a late end');
+assert.equal(contentMessages.length, afterOverlap);
+// Two trusted notches before the first frame can produce two separate
+// completions even when the second frame misses the batch interval.
+listeners.get('wheel')(wheel);
+listeners.get('wheel')(wheel);
+scroller.scrollTop += 5;
+scroll();
+end();
+const firstEndpoint = scroller.scrollTop;
+clock += 90;
+scroller.scrollTop += 5;
+scroll();
+end();
+assert.equal(contentMessages.at(-1).scroll_before[1], firstEndpoint);
+assert.equal(contentMessages.at(-1).scroll_after[1], firstEndpoint + 5);
+scroller.scrollTop++;
+scroll();
+assert.equal(pending, undefined);
 contentBrowser.runtime.onMessage.listeners[0]({kind:'stop'});
 assert.equal(listeners.size,0,'Stop must detach listeners');
 console.log('closed shadow, sensitive/synthetic input and listener cleanup contracts passed');

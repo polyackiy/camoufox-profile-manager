@@ -10,10 +10,10 @@ import asyncio
 import math
 import time
 from collections.abc import Awaitable, Callable, Coroutine
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal, Protocol
 
-from .action_capture import CaptureRejected
+from .action_capture import MAX_SCROLL_MOVEMENT, CaptureRejected
 
 if TYPE_CHECKING:
     from .browser_session import BrowserSession
@@ -29,6 +29,16 @@ StopReason = Literal[
     "browser_changed",
     "channel_closed",
 ]
+
+
+@dataclass(frozen=True, slots=True)
+class FollowerStatus:
+    """Transport sequence numbers only. Acknowledgement says nothing about site state."""
+
+    profile_id: str
+    last_acknowledged: int = 0
+    in_flight: int | None = None
+    uncertain: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +66,65 @@ SendAction = Callable[[], Awaitable[None]]
 PrepareAction = Callable[[Action], Awaitable[SendAction]]
 Authorize = Callable[[tuple["BrowserSession", ...]], Awaitable[bool]]
 Target = tuple["BrowserSession", PrepareAction]
+
+
+@dataclass(slots=True)
+class _Pending:
+    action: Action
+    deadline: float
+
+    def can_extend(self, item: Action) -> bool:
+        first = self.action
+        if not isinstance(first, Scroll) or not isinstance(item, Scroll):
+            return False
+        if (
+            item.sequence != first.sequence + 1
+            or (item.x, item.y, item.delta_mode) != (first.x, first.y, first.delta_mode)
+            or item.rect != first.rect
+            or item.size != first.size
+            or item.before != first.after
+        ):
+            return False
+        for start, middle, end in zip(first.before, first.after, item.after, strict=True):
+            if abs(end - start) > MAX_SCROLL_MOVEMENT:
+                return False
+            if not (start == middle == end or start < middle < end or start > middle > end):
+                return False
+        return True
+
+
+class _FollowerQueue:
+    """Only the unclaimed tail can change. One event-loop turn admits the whole cohort."""
+
+    def __init__(self, capacity: int) -> None:
+        self.items = asyncio.Queue[_Pending | None](capacity)
+        self.tail: _Pending | None = None
+
+    def can_accept(self, item: Action) -> bool:
+        return not self.items.full() or (self.tail is not None and self.tail.can_extend(item))
+
+    def append(self, item: Action, deadline: float) -> None:
+        tail = self.tail
+        if tail is not None and tail.can_extend(item):
+            first = tail.action
+            assert isinstance(first, Scroll) and isinstance(item, Scroll)
+            # Retain both original expiry clocks and the first reviewed position.
+            tail.action = replace(first, sequence=item.sequence, after=item.after)
+            return
+        self.tail = _Pending(item, deadline)
+        self.items.put_nowait(self.tail)
+
+    async def take(self) -> _Pending | None:
+        entry = await self.items.get()
+        if entry is self.tail:
+            self.tail = None
+        return entry
+
+    def close(self) -> None:
+        self.tail = None
+        while not self.items.empty():
+            self.items.get_nowait()
+        self.items.put_nowait(None)
 
 
 class CaptureInput(Protocol):
@@ -145,15 +214,25 @@ class ActionRun:
         self._authorize = authorize
         self._timeout = dispatch_timeout
         self._release = release
-        self._queues = [asyncio.Queue[tuple[Action, float] | None](capacity) for _ in targets]
+        self._queues = [_FollowerQueue(capacity) for _ in targets]
         self._workers: set[asyncio.Task[None]] = set()
         self._operations: set[asyncio.Task[None]] = set()
-        self._sending = 0
+        self._followers = {
+            session.profile_id: FollowerStatus(session.profile_id) for session, _ in targets
+        }
         self._state: Literal["paused", "starting", "running", "draining", "stopped"] = "paused"
         self.reason: StopReason | None = None
         self.uncertain = False
         self.draining = asyncio.Event()
         self.stopped = asyncio.Event()
+
+    @property
+    def followers(self) -> tuple[FollowerStatus, ...]:
+        return tuple(self._followers.values())
+
+    def _mark_uncertain(self, profile_id: str) -> None:
+        self.uncertain = True
+        self._followers[profile_id] = replace(self._followers[profile_id], uncertain=True)
 
     def _current(self) -> bool:
         return all(self._is_current(session) for session in self.sessions)
@@ -209,9 +288,6 @@ class ActionRun:
         except CaptureRejected:
             self.stop_accepting("capture_rejected")
             return False
-        if any(queue.full() for queue in self._queues):
-            self.stop_accepting("overflow")
-            return False
         coordinates = (accepted["sequence"], accepted["x"], accepted["y"])
         if accepted["kind"] == "scroll":
             before_x, before_y = accepted["scroll_before"]
@@ -230,41 +306,64 @@ class ActionRun:
         else:
             item = Click(*coordinates)
         deadline = asyncio.get_running_loop().time() + self._timeout
+        if not all(queue.can_accept(item) for queue in self._queues):
+            self.stop_accepting("overflow")
+            return False
         for queue in self._queues:
-            queue.put_nowait((item, deadline))
+            queue.append(item, deadline)
         return True
 
     async def _apply(self, target: Target, item: Action, deadline: float) -> None:
         if self._state != "running":
             return
-        _, prepare = target
-        send = await prepare(item)
-        if self._state != "running":
-            return
-        if not await self._authorize(self.sessions):
-            self.stop_accepting("authority_lost")
-            return
-        if self._state != "running":
-            return
-        if not self._current():
-            self.stop_accepting("browser_changed")
+        session, prepare = target
+        # A failed check must revoke admission before another ready worker
+        # can send. No transport command has been attempted at this point.
+        failure: StopReason = "dispatch_failed"
+        try:
+            send = await prepare(item)
+            if self._state != "running":
+                return
+            failure = "authority_lost"
+            if not await self._authorize(self.sessions):
+                self.stop_accepting(failure)
+                return
+            if self._state != "running":
+                return
+            failure = "browser_changed"
+            if not self._current():
+                self.stop_accepting(failure)
+                return
+        except asyncio.CancelledError:
+            self.stop_accepting(failure)
+            raise
+        except Exception:
+            self.stop_accepting(failure)
             return
         if asyncio.get_running_loop().time() >= deadline:
             self.stop_accepting("deadline")
             return
         # From here the adapter may have dispatched a command. Its return is
         # the only completion acknowledgement, even when a waiter times out.
-        self._sending += 1
+        profile_id = session.profile_id
+        self._followers[profile_id] = replace(self._followers[profile_id], in_flight=item.sequence)
         try:
             await send()
+        except BaseException:
+            self._mark_uncertain(profile_id)
+            # Fence other followers before yielding to the task's done callback.
+            self.stop_accepting("dispatch_failed")
+            raise
+        else:
+            self._followers[profile_id] = replace(
+                self._followers[profile_id], last_acknowledged=item.sequence
+            )
         finally:
-            self._sending -= 1
+            self._followers[profile_id] = replace(self._followers[profile_id], in_flight=None)
 
-    async def _work(
-        self, target: Target, queue: asyncio.Queue[tuple[Action, float] | None]
-    ) -> None:
-        while (waiting := await queue.get()) is not None:
-            item, deadline = waiting
+    async def _work(self, target: Target, queue: _FollowerQueue) -> None:
+        while (waiting := await queue.take()) is not None:
+            item, deadline = waiting.action, waiting.deadline
             remaining = deadline - asyncio.get_running_loop().time()
             if remaining <= 0:
                 self.stop_accepting("deadline")
@@ -272,7 +371,9 @@ class ActionRun:
             operation = self._own(self._apply(target, item, deadline), name="action-sync-send")
             done, _ = await asyncio.wait((operation,), timeout=remaining)
             if not done:
-                self.uncertain = True
+                profile_id = target[0].profile_id
+                if self._followers[profile_id].in_flight is not None:
+                    self._mark_uncertain(profile_id)
                 self.stop_accepting("deadline")
             try:
                 await asyncio.shield(operation)
@@ -315,16 +416,14 @@ class ActionRun:
         self._capture.stop()
         self.draining.set()
         for queue in self._queues:
-            while not queue.empty():
-                queue.get_nowait()
-            if self._workers:
-                queue.put_nowait(None)
+            queue.close()
         self._finish_if_drained()
 
     def stop_for_recovery(self) -> None:
         """Closing a transport can interrupt a send whose outcome is unknown."""
-        if self._sending:
-            self.uncertain = True
+        for follower in self.followers:
+            if follower.in_flight is not None:
+                self._mark_uncertain(follower.profile_id)
         self.stop_accepting()
 
     async def stop(self, *, timeout: float) -> bool:

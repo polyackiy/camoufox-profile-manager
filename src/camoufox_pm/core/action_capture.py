@@ -17,6 +17,7 @@ from collections.abc import Callable
 from typing import BinaryIO, Protocol
 
 MAX_MESSAGE_BYTES = 4096
+MAX_SCROLL_MOVEMENT = 2000
 
 
 class CaptureRejected(ValueError):
@@ -153,7 +154,7 @@ def _validate_scroll(value: dict) -> None:
         raise CaptureRejected()
     for start, end, delta in zip(before, after, (value["delta_x"], value["delta_y"]), strict=True):
         movement = end - start
-        if abs(movement) > 2000 or (movement != 0 and movement * delta <= 0):
+        if abs(movement) > MAX_SCROLL_MOVEMENT or (movement != 0 and movement * delta <= 0):
             raise CaptureRejected()
 
 

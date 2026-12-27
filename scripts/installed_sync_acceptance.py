@@ -183,6 +183,7 @@ def record_ambiguous_browser_checks(report, *, native_control=None):
                     managers.append(psutil.Process(owned.pid))
                 except psutil.NoSuchProcess:
                     continue
+        incomplete = False
         for process in psutil.process_iter():
             if len(evidence) >= 8:
                 break
@@ -194,11 +195,33 @@ def record_ambiguous_browser_checks(report, *, native_control=None):
                     continue
                 except quiescence.QuiescenceError:
                     pass
+            except psutil.NoSuchProcess:
+                continue
+            except Exception:
+                incomplete = True
+                continue
+
+            # Commit the observation before any more process reads can race exit.
+            candidate = {"result": "ambiguous"}
+            evidence.append(candidate)
+            try:
+                if native_control is not None:
+                    try:
+                        executable = os.path.normcase(os.path.realpath(process.exe()))
+                        candidate["engine"] = next(
+                            (
+                                name
+                                for name, expected in known_engines.items()
+                                if executable == expected
+                            ),
+                            "other",
+                        )
+                    except Exception:
+                        candidate["engine"] = "inspection_unavailable"
                 command = process.cmdline()
                 parents = process.parents()
-                evidence.append(
+                candidate.update(
                     {
-                        "result": "ambiguous",
                         "ancestry": "managed"
                         if any(p in managers for p in parents)
                         else "outside_current_ancestry",
@@ -213,21 +236,12 @@ def record_ambiguous_browser_checks(report, *, native_control=None):
                         "state": "zombie" if process.status() == psutil.STATUS_ZOMBIE else "other",
                     }
                 )
-                if native_control is not None:
-                    try:
-                        executable = os.path.normcase(os.path.realpath(process.exe()))
-                        evidence[-1]["engine"] = next(
-                            (
-                                name
-                                for name, expected in known_engines.items()
-                                if executable == expected
-                            ),
-                            "other",
-                        )
-                    except Exception:
-                        evidence[-1]["engine"] = "inspection_unavailable"
             except psutil.NoSuchProcess:
-                continue
+                candidate["details"] = "process_exited"
+            except Exception:
+                candidate["details"] = "inspection_unavailable"
+        if incomplete and len(evidence) < 8:
+            evidence.append({"result": "inspection_unavailable"})
         if not evidence:
             evidence.append({"result": "not_observed"})
     except Exception:
@@ -495,6 +509,28 @@ def delete_native_slot(owner_id, slot):
     OSVault(owner_id).delete(slot)
 
 
+def verified_build_pair(device):
+    """Compare the installed runtime with the build inputs, never emit raw API fields."""
+    from camoufox.browser_pin import load_pin
+
+    from camoufox_pm import __version__
+
+    pin = load_pin()
+    if pin is None:
+        raise RuntimeError("Missing paired browser build")
+    manager = device.call("/system/info")["data"]
+    browser = device.call("/system/browser")["data"]
+    if (
+        manager["version"] != __version__
+        or browser["version"] != pin.spec
+        or browser["state"] != "ready"
+        or browser["installed"] is not True
+        or browser.get("executable_path") is not None
+    ):
+        raise RuntimeError("Installed manager or browser does not match the acceptance build")
+    return {"manager_version": __version__, "browser_version": pin.spec}
+
+
 class Device:
     def __init__(
         self,
@@ -597,6 +633,7 @@ class Device:
         self.close()
         self.start()
         self.login()
+        verified_build_pair(self)
         after = self.call("/sync/status")
         assert after == before, "Enrollment changed across installed-manager restart"
 
@@ -1108,6 +1145,7 @@ def main():
                                     native_control=playwright.firefox.executable_path,
                                 )
                             )
+                            result.update(verified_build_pair(devices[-1]))
                         phase = "UI-encrypted-roundtrip"
                         exercise(
                             *devices,

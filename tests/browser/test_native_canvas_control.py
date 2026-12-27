@@ -2,8 +2,7 @@
 
 This is not a product warmup: the control retains exact restart equality and
 its failure artifacts, then CI runs the unchanged manager test independently.
-The packaged Playwright engine is Firefox153, not Camoufox's Gecko156; record
-that limitation alongside the result.
+Record the packaged Firefox version separately from the paired Camoufox build.
 """
 
 import hashlib
@@ -61,13 +60,14 @@ async def capture_native_canvas(profile_directory, url, *, observe_processes=Non
 )
 async def test_native_firefox_canvas_survives_a_relaunch(tmp_path, local_sites):
     records = []
-    hashes = []
+    drawings = []
     for number in (1, 2):
         record, value = await capture_native_canvas(tmp_path / "native", local_sites.first)
         record["phase"] = "initial" if number == 1 else "restart"
         records.append(record)
-        hashes.append(record["pngHash"])
+        drawings.append(value)
         directory = os.environ.get("CPM_CANVAS_DIAGNOSTIC_DIR")
         if directory:
             save_canvas_diagnostic(directory, number, value, record)
-    assert hashes[0] == hashes[1], f"native Firefox canvas drifted: {records}"
+    if drawings[0] != drawings[1]:
+        pytest.fail(f"native Firefox canvas drifted: {records}")
