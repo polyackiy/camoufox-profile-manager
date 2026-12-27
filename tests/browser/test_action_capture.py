@@ -543,9 +543,22 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
     async def exercise_actions(source, target):
         await source.locator("#go").click()
         await target.wait_for_function("document.body.dataset.clicks === '1'", timeout=8_000)
-        # Wait for the pointer to reach the nested list before the first
-        # notch. A completed click only confirms the previous button hit.
-        await source.locator("#scroll-region").hover(position={"x": 20, "y": 40})
+        # The button acknowledgement can precede compositor hit testing
+        # for the list. Confirm a stable hover in the actual leader document.
+        await source.bring_to_front()
+        await source.locator("#scroll-region").hover()
+        await source.wait_for_function(
+            """() => {
+                const region = document.querySelector('#scroll-region');
+                if (document.visibilityState !== 'visible' || !region.querySelector('em:hover')) {
+                    delete region.dataset.hoverSince;
+                    return false;
+                }
+                region.dataset.hoverSince ??= String(performance.now());
+                return performance.now() - Number(region.dataset.hoverSince) >= 250;
+            }""",
+            timeout=5000,
+        )
         if scenario == "controller-fast":
             # Preserve the unpaced load probe separately from channel lifetime.
             for index in range(180):
@@ -570,6 +583,10 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
             await source.evaluate("""() => {
                 const region = document.querySelector('#scroll-region');
                 region.dataset.ends = '0';
+                region.dataset.wheels = '0';
+                region.addEventListener('wheel', event => {
+                    if (event.isTrusted) region.dataset.wheels++;
+                }, {capture: true, passive: true});
                 region.addEventListener('scrollend', () => region.dataset.ends++);
             }""")
             for index in range(65):
@@ -601,8 +618,15 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
                 except PlaywrightTimeoutError:
                     snapshot = await status()
                     assert snapshot is not None
+                    observed = await source.evaluate("""() => {
+                        const region = document.querySelector('#scroll-region');
+                        return [Number(region.dataset.wheels), Number(region.dataset.ends),
+                                region.scrollTop > 0, region.matches(':hover')];
+                    }""")
                     pytest.fail(
                         f"Gesture {index + 1} timed out: phase={snapshot.phase} "
+                        f"wheels={observed[0]} ends={observed[1]} "
+                        f"moved={observed[2]} hovered={observed[3]} "
                         f"reason={snapshot.reason} admitted={scroll_submissions} "
                         f"acked={snapshot.followers[0].last_acknowledged} "
                         f"contiguous={contiguous} uncertain={snapshot.uncertain}",
