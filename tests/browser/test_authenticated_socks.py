@@ -41,8 +41,13 @@ async def test_authenticated_socks_session_routes_domain_and_cleans_up(tmp_path,
             if ending == "relay_failure":
                 # Killing the relay must fail closed instead of loading a destination.
                 await relay.close()
+                # Probe a fresh origin, independent of the successful connection
+                # pool. A navigation timeout alone cannot establish refusal.
+                with pytest.raises(OSError):
+                    await asyncio.open_connection("127.0.0.1", relay.port)
                 with pytest.raises(Error, match="PROXY_CONNECTION_REFUSED|CONNECTION_REFUSED"):
-                    await page.goto("http://must-not-resolve.invalid/fail", timeout=5000)
+                    await page.goto("http://closed-relay.invalid/fail", timeout=10000)
+                assert (b"closed-relay.invalid", 80) not in events
         finally:
             try:
                 await session.camoufox.browser.close()
