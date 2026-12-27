@@ -85,6 +85,9 @@ jobs:
         run: |
           sudo python3 scripts/configure_ci_apt.py --root /
           uv run playwright install --with-deps chromium
+      - name: Review action controls offline with keyboard and translated labels
+        working-directory: .
+        run: uv run python web/tests/reviewed_action_ui.py
       - name: Test desktop UI contracts
         working-directory: .
         run: uv run python web/tests/stage_one_ui.py

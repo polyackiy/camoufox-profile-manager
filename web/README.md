@@ -64,3 +64,22 @@ meaning instead of decoration.
 Tokens live in `@theme` in `globals.css`; there is no Tailwind config file
 (Tailwind v4 reads the CSS). Fonts are pulled in by `next/font`, which self-hosts
 them at build time so the desktop bundle works offline.
+
+## Internal action review fixture
+
+After `npm ci`, run the following from `web/` with Node.js and the project's Python environment (Playwright Chromium installed).
+
+```sh
+node tests/build-reviewed-action-demo.mjs /tmp/reviewed-actions.html
+python tests/reviewed_action_ui.py
+```
+
+Open the new HTML file locally. Choose a fixture, review the profiles and use
+Space to confirm, then Tab and Enter to start. Focus moves to Stop. Shift+Tab
+reaches Pause. Both commands end the simulated session. In the partial fixture,
+check the differing acknowledgements after Stop. Changing the session clears
+confirmation. The builder requires an unused output path.
+
+All data and transitions are simulated. The fixture has no manager connection,
+product route, capture capability or profile access. It cannot verify browser
+playback, installed security or actual input handling.
