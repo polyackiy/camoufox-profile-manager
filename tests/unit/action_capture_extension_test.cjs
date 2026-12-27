@@ -264,6 +264,9 @@ assert.equal(contentMessages.length, afterEnd);
 // movement. It must not consume the next gesture or renew its expiry.
 listeners.get('wheel')(wheel);
 end();
+// Under load the first frame of the new notch can take longer than a
+// 40 ms batching interval. Its original 450 ms expiry still applies.
+clock += 90;
 scroller.scrollTop += 5;
 scroll();
 end();

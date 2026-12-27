@@ -169,7 +169,9 @@
       if (!event.isTrusted) return;
       // Gecko may deliver the final subpixel motion and scrollend of the
       // previous notch just after the next trusted wheel. Flush that endpoint
-      // and allow the next frame to continue only within one batch interval.
+      // and limit a moving overlap to one batch. If the new notch has
+      // not moved at all, its first frame can still arrive until the
+      // original wheel deadline. A scrollend never renews that deadline.
       const now = performance.now();
       const overlapping = wheel.overlapping;
       const unmoved = wheelPosition(wheel.target).every((v, i) => v === wheel.tickStart[i]);
@@ -177,7 +179,7 @@
       flushWheel();
       if (wheel && !wheel.event.defaultPrevented && now < wheel.until && (overlapping || unmoved)) {
         wheel.overlapping = false;
-        wheel.resumeUntil = now + WHEEL_BATCH_MS;
+        wheel.resumeUntil = unmoved ? null : now + WHEEL_BATCH_MS;
       } else {
         wheel = null;
       }
