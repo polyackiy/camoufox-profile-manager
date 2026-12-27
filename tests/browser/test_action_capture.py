@@ -543,7 +543,9 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
     async def exercise_actions(source, target):
         await source.locator("#go").click()
         await target.wait_for_function("document.body.dataset.clicks === '1'", timeout=8_000)
-        await source.mouse.move(400, 270)
+        # Wait for the pointer to reach the nested list before the first
+        # notch. A completed click only confirms the previous button hit.
+        await source.locator("#scroll-region").hover(position={"x": 20, "y": 40})
         if scenario == "controller-fast":
             # Preserve the unpaced load probe separately from channel lifetime.
             for index in range(180):
