@@ -316,6 +316,23 @@ scroller.scrollTop++;
 scroll();
 assert.equal(pending, undefined, 'Only the adjacent batch may continue after a late end');
 assert.equal(contentMessages.length, afterOverlap);
+// Two trusted notches before the first frame can produce two separate
+// completions even when the second frame misses the batch interval.
+listeners.get('wheel')(wheel);
+listeners.get('wheel')(wheel);
+scroller.scrollTop += 5;
+scroll();
+end();
+const firstEndpoint = scroller.scrollTop;
+clock += 90;
+scroller.scrollTop += 5;
+scroll();
+end();
+assert.equal(contentMessages.at(-1).scroll_before[1], firstEndpoint);
+assert.equal(contentMessages.at(-1).scroll_after[1], firstEndpoint + 5);
+scroller.scrollTop++;
+scroll();
+assert.equal(pending, undefined);
 contentBrowser.runtime.onMessage.listeners[0]({kind:'stop'});
 assert.equal(listeners.size,0,'Stop must detach listeners');
 console.log('closed shadow, sensitive/synthetic input and listener cleanup contracts passed');

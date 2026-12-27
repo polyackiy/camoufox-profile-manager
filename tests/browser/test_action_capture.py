@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import platform
 import queue
 import time
 import zipfile
@@ -541,11 +542,16 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
         ready.set_result(page)
 
     async def exercise_actions(source, target):
+        await source.bring_to_front()
+        # On cold Intel Mac runners the extension can acknowledge arming
+        # while delivery of the first isolated input is still stalled. Give
+        # browser startup time to settle before sending any test input.
+        if platform.system() == "Darwin" and platform.machine() == "x86_64":
+            await asyncio.sleep(12)
         await source.locator("#go").click()
         await target.wait_for_function("document.body.dataset.clicks === '1'", timeout=8_000)
         # The button acknowledgement can precede compositor hit testing
         # for the list. Confirm a stable hover in the actual leader document.
-        await source.bring_to_front()
         await source.locator("#scroll-region").hover()
         await source.wait_for_function(
             """() => {

@@ -122,7 +122,9 @@
       (Math.sign(wheel.deltaY) === Math.sign(deltaY) || wheelTarget(hit, 0, 1) === null);
     if (continuing) {
       wheel.event = event;
-      wheel.tickStart = wheelPosition(target);
+      const current = wheelPosition(target);
+      wheel.pendingFrame = current.every((v, i) => v === wheel.tickStart[i]);
+      wheel.tickStart = current;
       wheel.overlapping = true;
       wheel.resumeUntil = null;
       wheel.deltaX = deltaX;
@@ -135,7 +137,7 @@
     wheel = {
       point, event, deltaX, deltaY, mode, target, size: wheelSize(target), rect: wheelRect(target),
       tickStart, before: tickStart, observed: null, until: now + WHEEL_WINDOW_MS,
-      overlapping: false, resumeUntil: null,
+      overlapping: false, pendingFrame: false, resumeUntil: null,
     };
   }
 
@@ -179,7 +181,9 @@
       flushWheel();
       if (wheel && !wheel.event.defaultPrevented && now < wheel.until && (overlapping || unmoved)) {
         wheel.overlapping = false;
-        wheel.resumeUntil = unmoved ? null : now + WHEEL_BATCH_MS;
+        // Two notches before either frame can yield separate scrollends.
+        wheel.resumeUntil = unmoved || wheel.pendingFrame ? null : now + WHEEL_BATCH_MS;
+        wheel.pendingFrame = false;
       } else {
         wheel = null;
       }
