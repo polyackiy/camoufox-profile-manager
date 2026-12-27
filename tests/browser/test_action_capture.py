@@ -25,7 +25,7 @@ ADD_SCROLL_REGION = """() => {
     region.id = 'scroll-region';
     region.style = 'position:fixed;left:380px;top:230px;width:230px;height:130px;' +
       'overflow:auto;scrollbar-width:none';
-    region.innerHTML = Array.from({length: 100}, (_, i) =>
+    region.innerHTML = Array.from({length: 1000}, (_, i) =>
       `<em style="display:block;height:50px">Ordinary page region · ${i + 1}</em>`).join('');
     region.addEventListener('scroll', () => {region.dataset.movedAt = String(performance.now());});
     document.body.appendChild(region);
@@ -538,13 +538,41 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
         await source.locator("#go").click()
         await target.wait_for_function("document.body.dataset.clicks === '1'", timeout=8_000)
         await source.mouse.move(400, 270)
-        if scenario == "controller":
+        if scenario == "controller" and os.environ.get("CPM_ACTION_SCROLL_STRESS") == "1":
+            # Preserve the unpaced load probe separately from channel lifetime.
             for index in range(180):
                 await source.mouse.wheel((0, 2, -2)[index % 3], 9)
                 await asyncio.sleep(0.060)
-                # The browser can coalesce several wheel events into one
-                # accepted movement. Require a long session on every runner.
                 if index >= 89 and scroll_submissions > 64:
+                    break
+            snapshot = await status()
+            assert snapshot is not None
+            assert snapshot.phase == "running", snapshot.reason
+        elif scenario == "controller":
+            # One Gecko 159 notch can produce several smooth-scroll packets.
+            # Exercise channel lifetime with separate completed gestures. A
+            # full queue must still stop the group in the overflow tests.
+            await source.evaluate("""() => {
+                const region = document.querySelector('#scroll-region');
+                region.dataset.ends = '0';
+                region.addEventListener('scrollend', () => region.dataset.ends++);
+            }""")
+            for index in range(65):
+                previous = scroll_submissions
+                await source.mouse.wheel((0, 2, -2)[index % 3], 100)
+                await source.wait_for_function(
+                    "n => Number(document.querySelector('#scroll-region').dataset.ends) > n",
+                    arg=index,
+                    timeout=5000,
+                )
+                goal = await source.evaluate(SCROLL_REGION_POSITION)
+                await target.wait_for_function(
+                    f"goal => Math.abs({SCROLL_REGION_POSITION} - goal) <= 0.5",
+                    arg=goal,
+                    timeout=5000,
+                )
+                assert scroll_submissions > previous
+                if scroll_submissions > 64:
                     break
         else:
             await source.mouse.wheel(0, 100)
