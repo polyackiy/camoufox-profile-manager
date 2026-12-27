@@ -155,6 +155,10 @@
 
   function onScrollEnd(event) {
     if (wheel && event.target === (wheel.target === document.scrollingElement ? document : wheel.target)) {
+      // Gecko may coalesce the last scroll callback. Sample the final
+      // position under the same trust, expiry and direction checks before
+      // clearing the gesture so the next packet has a contiguous baseline.
+      onScroll(event);
       finishWheel(event);
     }
   }

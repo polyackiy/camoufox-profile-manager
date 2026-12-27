@@ -487,6 +487,8 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
     manager = profile_manager
     evidence = CaptureArchiveEvidence()
     scroll_submissions = 0
+    previous_endpoint = None
+    contiguous = True
     if scenario in ("controller", "controller-fast", "recovery"):
         read_event = CaptureChannel.read_event
 
@@ -495,11 +497,14 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
                 return await read_event(self)
 
             def record_submission(action, proof):
-                nonlocal scroll_submissions
+                nonlocal scroll_submissions, previous_endpoint, contiguous
                 if not submit(action, proof):
                     return False
                 if action["kind"] == "scroll":
                     scroll_submissions += 1
+                    if previous_endpoint is not None:
+                        contiguous &= previous_endpoint == action["scroll_before"]
+                    previous_endpoint = action["scroll_after"]
                 if scenario == "recovery":
                     evidence.remember_submit(action, proof)
                 return True
@@ -548,7 +553,14 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
                     break
             snapshot = await status()
             assert snapshot is not None
-            assert snapshot.phase == "running", snapshot.reason
+            if snapshot.phase != "running":
+                pytest.fail(
+                    f"Rapid scroll stopped: reason={snapshot.reason} "
+                    f"admitted={scroll_submissions} contiguous={contiguous} "
+                    f"acked={snapshot.followers[0].last_acknowledged} "
+                    f"uncertain={snapshot.uncertain}",
+                    pytrace=False,
+                )
         elif scenario == "controller":
             # One Gecko 159 notch can produce several smooth-scroll packets.
             # Exercise channel lifetime with separate completed gestures. A
@@ -559,19 +571,41 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
                 region.addEventListener('scrollend', () => region.dataset.ends++);
             }""")
             for index in range(65):
+                # A notch may produce multiple native scrollend events. Sample
+                # the actual baseline instead of comparing to the loop index.
+                before, ends = await source.evaluate("""() => {
+                    const region = document.querySelector('#scroll-region');
+                    return [region.scrollTop, Number(region.dataset.ends)];
+                }""")
                 previous = scroll_submissions
                 await source.mouse.wheel((0, 2, -2)[index % 3], 100)
-                await source.wait_for_function(
-                    "n => Number(document.querySelector('#scroll-region').dataset.ends) > n",
-                    arg=index,
-                    timeout=5000,
-                )
-                goal = await source.evaluate(SCROLL_REGION_POSITION)
-                await target.wait_for_function(
-                    f"goal => Math.abs({SCROLL_REGION_POSITION} - goal) <= 0.5",
-                    arg=goal,
-                    timeout=5000,
-                )
+                try:
+                    await source.wait_for_function(
+                        """([before, ends]) => {
+                            const region = document.querySelector('#scroll-region');
+                            return Number(region.dataset.ends) > ends &&
+                                region.scrollTop > before &&
+                                performance.now() - Number(region.dataset.movedAt) > 250;
+                        }""",
+                        arg=[before, ends],
+                        timeout=5000,
+                    )
+                    goal = await source.evaluate(SCROLL_REGION_POSITION)
+                    await target.wait_for_function(
+                        f"goal => Math.abs({SCROLL_REGION_POSITION} - goal) <= 0.5",
+                        arg=goal,
+                        timeout=5000,
+                    )
+                except PlaywrightTimeoutError:
+                    snapshot = await status()
+                    assert snapshot is not None
+                    pytest.fail(
+                        f"Gesture {index + 1} timed out: phase={snapshot.phase} "
+                        f"reason={snapshot.reason} admitted={scroll_submissions} "
+                        f"acked={snapshot.followers[0].last_acknowledged} "
+                        f"contiguous={contiguous} uncertain={snapshot.uncertain}",
+                        pytrace=False,
+                    )
                 assert scroll_submissions > previous
                 if scroll_submissions > 64:
                     break
