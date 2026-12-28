@@ -87,6 +87,7 @@ async def prepare_renderer(output_directory: Path) -> list[dict]:
                             "coldTransition": cold_transition,
                             "pixelDifferences": [entry["pixelDifference"] for entry in records[1:]],
                             "engineVersion": records[-1]["engineVersion"],
+                            "windowsHost": records[-1]["windowsHost"],
                             "maxLaunches": 3,
                             "requiredConsecutiveMatches": 2,
                             "owned_children_remaining": [

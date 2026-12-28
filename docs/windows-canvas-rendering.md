@@ -50,6 +50,12 @@ stored screen, GPU, CPU or font identity.
 
 ## Reading the native pixel comparison
 
+Compare `engineVersion` and `windowsHost` before grouping runs. Native launch
+records and the preflight summary include the Windows build number, plus
+`imageOS` and `imageVersion` when the runner provides recognized image labels.
+Missing or nonstandard labels are null. A matching image alone does not
+establish a shared renderer cache state.
+
 Each native `launch-N.json` after the first compares the fixed 240 × 60 drawing
 with the preceding launch in `pixelDifference`. Preflight also lists these
 comparisons in order in `summary.json` under `pixelDifferences`. The first

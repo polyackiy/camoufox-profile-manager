@@ -365,3 +365,23 @@ def test_stable_manager_can_pin_exact_beta_browser(policy, custom):
     manager_policy = replace(policy, browser_version="156.0b2")
     custom["camoufox_pm"].update(component="manager", version=policy.version)
     assert validate_manifest(custom, "manager.zip", manager_policy)["browser_version"] == "156.0b2"
+
+
+def test_online_rechecks_staged_file_after_download(signed_repository, policy, monkeypatch):
+    from pathlib import Path
+
+    from tuf.ngclient.updater import Updater
+
+    client, _, _, _, content = signed_repository
+    download = Updater.download_target
+
+    def corrupt_staging(updater, target, *, filepath):
+        result = download(updater, target, filepath=filepath)
+        # Simulate a bad staging write after transport verification.
+        Path(filepath).write_bytes(b"x" * len(content))
+        return result
+
+    monkeypatch.setattr(Updater, "download_target", corrupt_staging)
+    with pytest.raises(UpdateVerificationError):
+        client.download("manager.zip", policy)
+    assert not list(client.staging_dir.iterdir())

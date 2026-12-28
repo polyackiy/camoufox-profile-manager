@@ -332,8 +332,9 @@ class VerifiedTargetClient:
                 updater.download_target(target, filepath=str(staged))
             protect_path(staged)
             with staged.open("r+b") as downloaded:
-                if offline:
-                    target.verify_length_and_hashes(downloaded)
+                # Online TUF verification covers the download before staging.
+                # Check the final staged bytes for both delivery paths.
+                target.verify_length_and_hashes(downloaded)
                 os.fsync(downloaded.fileno())
             return VerifiedTarget(staged, manifest, target.length, dict(target.hashes))
         except Exception as exc:

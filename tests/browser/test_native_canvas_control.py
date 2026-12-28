@@ -7,6 +7,7 @@ Record the packaged Firefox version separately from the paired Camoufox build.
 
 import hashlib
 import os
+import re
 import sys
 
 import pytest
@@ -24,6 +25,20 @@ _WIDTH, _HEIGHT = 240, 60
 _NATIVE_DIAGNOSTIC = CANVAS_DIAGNOSTIC.replace(
     "return {value, pixelHash,", "return {rgba: Array.from(pixelBytes), value, pixelHash,", 1
 )
+
+
+def windows_renderer_host() -> dict:
+    """Fixed diagnostic fields for comparisons across Windows image upgrades."""
+    version = getattr(sys, "getwindowsversion", None)
+    image = os.environ.get("ImageOS", "")
+    release = os.environ.get("ImageVersion", "")
+    return {
+        "build": version().build if version else None,
+        "imageOS": image if re.fullmatch(r"win[0-9]{2,4}", image) else None,
+        "imageVersion": release
+        if re.fullmatch(r"[0-9]{8}\.[0-9]{1,6}\.[0-9]{1,4}", release)
+        else None,
+    }
 
 
 def pixel_difference(previous: bytes, current: bytes) -> dict:
@@ -76,6 +91,7 @@ async def capture_native_canvas(profile_directory, url, *, observe_processes=Non
                 **{key: value for key, value in snapshot.items() if key != "value"},
                 "pngHash": hashlib.sha256(snapshot["value"].encode()).hexdigest()[:16],
                 "engine": "Playwright packaged Firefox",
+                "windowsHost": windows_renderer_host(),
                 "engineVersion": context.browser.version if context.browser else "unavailable",
             }
         finally:
