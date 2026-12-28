@@ -35,9 +35,9 @@ explicitly opt-in; automatic application replacement remains disabled.
 1. Validate an **interactive multi-window action synchronizer** after the
    completed workflow engine. The [architecture](interactive-synchronizer-design.md)
    records leader/target selection, trusted capture, tab mapping, stop/drain and
-   security gates. The disabled [disposable capture gate](action-capture-feasibility.md)
-   is the first implementation block (#161); #162 covers manager admission and
-   playback, and #163 covers the reviewed controller and full native acceptance.
+   security gates. The [live panel tests](action-capture-feasibility.md) exercise a local
+   administrator session with real profiles. Ordinary-site playback (#162)
+   and full installed security acceptance (#163) remain open.
    Normal profile launches do not enable capture.
 2. Continue classifying the remaining Windows activation and shutdown incidents in
    [#145](https://github.com/polyackiy/camoufox-profile-manager/issues/145). The

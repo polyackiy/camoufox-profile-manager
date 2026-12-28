@@ -1,0 +1,155 @@
+"""Static manager UI and authenticated API driving two real, disposable profiles."""
+
+import asyncio
+import os
+import socket
+import sys
+from pathlib import Path
+
+import pytest
+import uvicorn
+from playwright.async_api import async_playwright, expect
+
+from camoufox_pm.api import dependencies
+from camoufox_pm.core import action_sync_service, auth
+from camoufox_pm.core.scheduler import TaskScheduler
+from tests.browser.support import offline_launch
+from tests.browser.test_action_capture import ADD_SCROLL_REGION, SCROLL_REGION_POSITION
+
+
+@pytest.mark.browser
+@pytest.mark.skipif(
+    os.environ.get("CPM_LIVE_PANEL_TEST") != "1", reason="Requires static export and Chromium"
+)
+async def test_live_panel(profile_manager, local_sites, monkeypatch):
+    from camoufox_pm.main import app
+
+    manager = profile_manager
+    monkeypatch.setattr(dependencies, "_profile_manager", manager)
+    monkeypatch.setattr(dependencies, "_storage_manager", manager.storage)
+    scheduler = TaskScheduler(manager.storage, manager)
+    monkeypatch.setattr(dependencies, "_scheduler", scheduler)
+    if host := os.environ.get("CPM_CAPTURE_FROZEN_HOST"):
+        image = Path(host).resolve(strict=True)
+        monkeypatch.setattr(action_sync_service, "_console_host", lambda _root: (image, image))
+
+    launch = manager._launch_browser
+
+    async def offline(*args, overrides=None, **kwargs):
+        options = offline_launch({"geoip": True, **(overrides or {})})
+        options["humanize"] = False
+        return await launch(*args, overrides=options, **kwargs)
+
+    monkeypatch.setattr(manager, "_launch_browser", offline)
+    password = "disposable-test-password"
+    await manager.storage.create_user(auth.new_user_id(), "admin", auth.hash_password(password))
+    leader = await manager.create_profile("Panel leader", generate_fingerprint=False)
+    follower = await manager.create_profile("Panel follower", generate_fingerprint=False)
+
+    async def open_site(profile_id):
+        async with asyncio.timeout(150):
+            while profile_id not in manager.browser_sessions.active_sessions:
+                await asyncio.sleep(0.1)
+        context = manager.browser_sessions.active_sessions[profile_id].context
+        page = next(iter(context.pages), None) or await context.new_page()
+        await page.goto(local_sites.first)
+        await page.evaluate("""() => {
+            document.body.innerHTML = '<button style="width:100px;height:60px">Click</button>';
+            document.body.dataset.clicks = '0';
+            document.querySelector('button').onclick = () => document.body.dataset.clicks++;
+        }""")
+        await page.evaluate(ADD_SCROLL_REGION)
+        return page
+
+    server = uvicorn.Server(
+        uvicorn.Config(
+            app,
+            lifespan="off",
+            access_log=False,
+            log_level="error",
+            ws="none",
+            timeout_graceful_shutdown=3,
+        )
+    )
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        url = f"http://127.0.0.1:{sock.getsockname()[1]}"
+        task = asyncio.create_task(server.serve(sockets=[sock]))
+        try:
+            async with asyncio.timeout(10):
+                while not server.started:
+                    await asyncio.sleep(0.05)
+            await manager.launch_browser(follower.id)
+            target = await open_site(follower.id)
+            async with async_playwright() as pw:
+                browser = await pw.chromium.launch()
+                ui = await browser.new_page(locale="en-US", viewport={"width": 1440, "height": 920})
+                login = await ui.request.post(
+                    url + "/api/v1/auth/login", data={"username": "admin", "password": password}
+                )
+                assert login.ok
+                await ui.goto(url)
+
+                def button(name):
+                    return ui.get_by_role("button", name=name, exact=True)
+
+                await button("Synchronize actions").click(timeout=15000)
+                await ui.get_by_label("Leader", exact=True).select_option(leader.id)
+                await ui.locator(f'input[value="{follower.id}"]').check()
+                async with ui.expect_response(
+                    lambda r: r.url.endswith("/action-sync/prepare")
+                ) as preparing:
+                    await button("Prepare").click()
+                response = await preparing.value
+                assert response.ok, response.status
+                source = await open_site(leader.id)
+                panel = ui.get_by_role("region", name="Review synchronized actions")
+                await expect(panel.get_by_role("status")).to_have_text("Paused", timeout=20000)
+                await expect(panel.get_by_role("button", name="Start")).to_be_disabled()
+                # Give cold macOS extension startup the same interval as
+                # the native gate before any input is sent.
+                if sys.platform == "darwin":
+                    await asyncio.sleep(12)
+                await source.locator("button").click()
+                await panel.get_by_role("checkbox").check()
+                await panel.get_by_role("button", name="Start").click()
+                await expect(panel.get_by_role("status")).to_have_text("Running", timeout=15000)
+                clicks = target.locator("body")
+                await expect(clicks).to_have_attribute("data-clicks", "0")
+                await source.bring_to_front()
+                await source.locator("button").click()
+                await expect(clicks).to_have_attribute("data-clicks", "1", timeout=8000)
+                await source.locator("#scroll-region").hover()
+                await asyncio.sleep(0.3)
+                for _ in range(24):
+                    await source.mouse.wheel(0, 9)
+                    await asyncio.sleep(0.06)
+                await asyncio.sleep(0.6)
+                position = await source.evaluate(SCROLL_REGION_POSITION)
+                assert position > 0
+                await target.wait_for_function(
+                    f"goal => Math.abs({SCROLL_REGION_POSITION} - goal) <= 0.5",
+                    arg=position,
+                    timeout=8000,
+                )
+                await expect(panel.get_by_text("Last acknowledged: —")).to_have_count(0)
+                await panel.get_by_role("button", name="Stop").click()
+                await expect(panel.get_by_role("status")).to_have_text("Stopped", timeout=15000)
+                await source.locator("button").click()
+                await source.locator("#scroll-region").hover()
+                await source.mouse.wheel(0, 100)
+                await source.wait_for_function(
+                    f"goal => {SCROLL_REGION_POSITION} > goal", arg=position, timeout=8000
+                )
+                await asyncio.sleep(0.5)
+                assert await target.evaluate(SCROLL_REGION_POSITION) == pytest.approx(
+                    position, abs=0.5
+                )
+                await expect(clicks).to_have_attribute("data-clicks", "1")
+                await browser.close()
+        finally:
+            server.should_exit = True
+            await task
+            await manager.action_controller.shutdown()
+            await manager.close_all_browsers()
+            await scheduler.stop()

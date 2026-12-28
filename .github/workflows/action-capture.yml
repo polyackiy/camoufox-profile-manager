@@ -11,6 +11,12 @@ on:
       - 'tests/unit/test_action_capture*.py'
       - 'tests/unit/action_capture_extension_test.cjs'
       - 'tests/browser/test_action_capture.py'
+      - 'tests/browser/test_live_action_panel.py'
+      - 'tests/integration/test_api_action_sync.py'
+      - 'src/camoufox_pm/api/routes/action_sync.py'
+      - 'web/src/components/live-actions.tsx'
+      - 'web/src/components/reviewed-action-panel.tsx'
+      - 'web/src/lib/live-actions.ts'
       - 'tests/browser/test_reviewed_action_sync_tab.py'
       - '.github/workflows/action-capture.yml'
   workflow_dispatch:
@@ -26,7 +32,8 @@ jobs:
   capture:
     name: Capture (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    # Includes the static UI build and a headed pair in addition to the native probes.
+    timeout-minutes: 50
     env:
       CPM_ACTION_CAPTURE_ACCEPTANCE: "1"
       # Emit only coroutine locations, never frame arguments or captured input.
@@ -83,3 +90,22 @@ jobs:
         env:
           CPM_CAPTURE_FROZEN_HOST: ${{ github.workspace }}/dist/cpm-capture-host/cpm-capture-host.exe
         run: uv run --no-sync pytest tests/browser/test_action_capture.py tests/browser/test_reviewed_action_sync_tab.py -q -m browser --no-network -o faulthandler_timeout=180 -o faulthandler_exit_on_timeout=true
+
+      - name: Build the local manager panel
+        working-directory: web
+        env:
+          NEXT_EXPORT: '1'
+        run: |
+          npm ci
+          npm run build:static
+      - name: Install Chromium for the local administrator
+        run: uv run --no-sync playwright install chromium
+      - name: Exercise panel controls with two real Camoufox profiles
+        shell: bash
+        env:
+          CPM_LIVE_PANEL_TEST: '1'
+          CPM_CAPTURE_FROZEN_HOST: ${{ github.workspace }}/dist/cpm-capture-host/cpm-capture-host${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: |
+          launcher=()
+          if [[ "$RUNNER_OS" == Linux ]]; then launcher=(xvfb-run -a); fi
+          "${launcher[@]}" uv run --no-sync pytest tests/browser/test_live_action_panel.py -q -m browser --no-network -o faulthandler_timeout=300 -o faulthandler_exit_on_timeout=true

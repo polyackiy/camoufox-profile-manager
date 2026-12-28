@@ -1,9 +1,26 @@
 # Interactive capture feasibility
 
-This is the first implementation block of [#117](https://github.com/polyackiy/camoufox-profile-manager/issues/117)
-and its [architecture](interactive-synchronizer-design.md). It is a developer test,
-not an available synchronizer. There is no enable switch, application endpoint,
-normal-launch integration or automatic capture of existing user profiles.
+See the [local preview](interactive-synchronizer-design.md) for the administrator
+panel and scope. The native tests and the application use the same controller.
+The tests create disposable profiles and never attach to personal sessions.
+
+## Exercise the live panel
+
+After the locked setup below, build the static UI and install Playwright Chromium.
+Set `CPM_CAPTURE_FROZEN_HOST` to the built helper for the packaged-host check.
+Source runs on macOS and Linux can omit it. On Linux use an X server or Xvfb.
+
+```sh
+(cd web && npm ci && NEXT_EXPORT=1 npm run build:static)
+uv run --no-sync playwright install chromium
+CPM_LIVE_PANEL_TEST=1 uv run --no-sync pytest tests/browser/test_live_action_panel.py -q -m browser --no-network
+```
+
+The test signs a temporary administrator into Chromium and uses the panel
+to control two headed Camoufox profiles. It verifies paused input, Start,
+click delivery, rapid scrolling, matching final positions and isolation after Stop.
+The administrator interface and API run from source. An installed desktop
+manager and physical mouse or trackpad require separate acceptance.
 
 ## What the gate checks
 
