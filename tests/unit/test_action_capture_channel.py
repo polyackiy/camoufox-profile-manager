@@ -399,14 +399,18 @@ async def test_native_scroll_cannot_be_acknowledged_if_the_queue_rejected_it(tmp
 
 
 @pytest.mark.asyncio
-async def test_arm_waits_for_the_reviewed_tabs_signed_acknowledgement(tmp_path):
+async def test_arm_waits_for_the_reviewed_tabs_signed_acknowledgement(tmp_path, monkeypatch):
     channel = action_capture_channel.CaptureChannel(tmp_path / "profile", EXECUTABLE)
     async with native_host(channel, tmp_path / "profile") as process:
         await send(process, scoped_message(channel, "ready"))
         binding = await channel.await_ready(psutil.Process(process.pid))
+        # Simulate a cold extension taking longer than the ordinary
+        # response interval. Only the pre-input acknowledgement may do so.
+        monkeypatch.setattr(action_capture_channel, "_RESPONSE_SECONDS", 0.5)
         arming = asyncio.create_task(channel.arm(binding))
         try:
             assert await response(process) == {"arm": True}
+            await asyncio.sleep(0.65)
             assert not arming.done(), "A sent request is not confirmation from the reviewed tab"
             await send(process, {"kind": "armed", "tab": 7, "generation": channel.generation})
             await arming
