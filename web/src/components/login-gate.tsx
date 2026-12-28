@@ -11,6 +11,7 @@ interface AuthState {
   /** The logged-in user, or null when login is off or not yet established. */
   username: string | null
   role: 'administrator' | 'operator' | 'viewer' | null
+  actorKind?: string
   canManageAccess: boolean
   revalidate: () => Promise<void>
   logout: () => Promise<void>
@@ -77,7 +78,7 @@ export function LoginGate({ children }: { children: React.ReactNode }) {
   if (probeFailed) return <SessionUnavailable onRetry={refresh} />
 
   return (
-    <AuthContext.Provider value={{ username: session?.username ?? null, role: session?.role ?? null, canManageAccess: session?.can_manage_access === true, revalidate, logout }}>
+    <AuthContext.Provider value={{ actorKind: session?.actor_kind, username: session?.username ?? null, role: session?.role ?? null, canManageAccess: session?.can_manage_access === true, revalidate, logout }}>
       {children}
     </AuthContext.Provider>
   )
