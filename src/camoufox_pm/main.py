@@ -24,6 +24,7 @@ from camoufox_pm.api.middleware.maintenance import MaintenanceMiddleware
 from camoufox_pm.api.models.system import ErrorResponse, HealthResponse
 from camoufox_pm.api.routes import (
     access,
+    action_sync,
     auth,
     cookies,
     extensions,
@@ -255,7 +256,13 @@ for _prefix, _in_schema in (("/api/v1", True), ("/api", False)):
         dependencies=protected,
         include_in_schema=_in_schema,
     )
-    for _router in (recovery.router, runtime.router, proxies.router, workflows.router):
+    for _router in (
+        recovery.router,
+        runtime.router,
+        proxies.router,
+        workflows.router,
+        action_sync.router,
+    ):
         app.include_router(
             _router,
             prefix=_prefix,

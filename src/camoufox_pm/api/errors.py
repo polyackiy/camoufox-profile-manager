@@ -171,6 +171,8 @@ def install_error_handlers(app: FastAPI) -> None:
                 "/api/v1/templates",
                 "/api/extensions",
                 "/api/v1/extensions",
+                "/api/action-sync",
+                "/api/v1/action-sync",
                 "/api/workflows",
                 "/api/v1/workflows",
                 "/api/system/browser/install",

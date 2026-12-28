@@ -66,7 +66,8 @@ class AccessMiddleware:
                 mutation = scope["method"] in {"POST", "PUT", "PATCH", "DELETE"}
                 # Successful auth/admin writes include their audit event in the
                 # storage operation. Offline recovery cannot write to this DB.
-                managed = (
+                # A panel heartbeat carries no user action or persistent state.
+                managed = (route_name == "action_sync_status" and status_code == 200) or (
                     ("/auth/" in path or "/access/" in path)
                     and status_code < 400
                     and route_name != "export_audit"

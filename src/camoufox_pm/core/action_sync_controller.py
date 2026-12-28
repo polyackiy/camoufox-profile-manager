@@ -21,6 +21,8 @@ if TYPE_CHECKING:
     from .browser_session import BrowserSession
     from .profile_manager import ProfileManager
 
+PANEL_TIMEOUT = 15.0
+
 ControllerPhase = Literal[
     "preparing", "paused", "starting", "running", "draining", "stopped", "failed"
 ]
@@ -33,6 +35,7 @@ class ControllerStatus:
     leader_id: str
     follower_ids: tuple[str, ...]
     binding: CaptureBinding | None
+    origin: str
     reason: str | None
     uncertain: bool
     followers: tuple[FollowerStatus, ...]
@@ -52,6 +55,8 @@ class _Attempt:
     authority: ActionSyncAuthority
     leader_id: str
     follower_ids: tuple[str, ...]
+    origin: str
+    panel_timer: asyncio.TimerHandle | None = None
     phase: ControllerPhase = "preparing"
     binding: CaptureBinding | None = None
     reason: str | None = None
@@ -60,6 +65,17 @@ class _Attempt:
     run: ActionRun | None = None
     uncertain: bool = False
     followers: tuple[FollowerStatus, ...] = ()
+
+    def observe_panel(self) -> None:
+        if self.phase in ("draining", "failed", "stopped"):
+            return
+        loop = asyncio.get_running_loop()
+        if self.panel_timer is not None:
+            self.panel_timer.cancel()
+            if loop.time() >= self.panel_timer.when():
+                self.request_stop("panel_lost")
+                return
+        self.panel_timer = loop.call_later(PANEL_TIMEOUT, self.request_stop, "panel_lost")
 
     def request_stop(self, reason: str) -> None:
         if self.phase in ("draining", "stopped", "failed"):
@@ -73,6 +89,8 @@ class _Attempt:
             self.task.cancel()
 
     def finished(self, task: asyncio.Task[None]) -> None:
+        if self.panel_timer is not None:
+            self.panel_timer.cancel()
         if self.run is not None:
             self.uncertain = self.run.uncertain
             self.followers = self.run.followers
@@ -101,6 +119,7 @@ class ActionController:
         origin: str,
         followers: tuple[tuple[BrowserSession, Page], ...],
         headless: bool = False,
+        require_panel: bool = False,
     ) -> str | None:
         if principal is None or session_hash is None or not 1 <= len(followers) <= 3:
             return None
@@ -121,7 +140,9 @@ class ActionController:
             or (previous is not None and previous.task is not None and not previous.task.done())
         ):
             return None
-        attempt = _Attempt(uuid4().hex, authority, leader_id, ids)
+        attempt = _Attempt(uuid4().hex, authority, leader_id, ids, origin)
+        if require_panel:
+            attempt.observe_panel()
         task = asyncio.create_task(
             self._serve(attempt, principal, session_hash, origin, followers, headless),
             name="reviewed-action-controller",
@@ -154,6 +175,8 @@ class ActionController:
         attempt = await self._owned(principal, session_hash, session_id)
         if attempt is None:
             return None
+        if attempt.panel_timer is not None:
+            attempt.observe_panel()
         run = attempt.run
         draining = run is not None and run.draining.is_set()
         return ControllerStatus(
@@ -162,6 +185,7 @@ class ActionController:
             attempt.leader_id,
             attempt.follower_ids,
             attempt.binding,
+            attempt.origin,
             attempt.reason or (run.reason if draining and run is not None else None),
             attempt.uncertain or (run is not None and run.uncertain),
             run.followers if run is not None else attempt.followers,
@@ -227,6 +251,10 @@ class ActionController:
         async with self._manager.prepare_action_capture(
             principal, session_hash, profile_id=attempt.leader_id, origin=origin, headless=headless
         ) as prepared:
+            if attempt.panel_timer is not None and any(
+                session.context.pages != [page] for session, page in followers
+            ):
+                raise ActionSyncUnavailable()
             run = await prepared.prepare(prepared.binding, followers)
             attempt.run = run
             if attempt.phase == "draining":
