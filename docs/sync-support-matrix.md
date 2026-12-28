@@ -18,8 +18,14 @@ For new runs, compare `manager_version` and `browser_version` alongside
 `revision`, platform and vault. The harness checks each installation against
 the build version and wrapper pin on startup and after restarts. A custom
 executable selection or a browser that is still preparing fails the check.
-Only use reports with `passed: true`. The versions identify the configured
-pair and do not authenticate package bytes. Separate physical machines,
+Only use reports with `passed: true`. For each runner, compare
+`manager_package.architecture`, `manager_package.bytes` and the full
+`manager_package.sha256` in the file and native vault reports. Both must
+identify the same installer. Each install checks the platform-specific artifact
+against its build checksum and the digest recorded before the pair started.
+These values identify the original installer before test trust provisioning.
+A checksum produced in the build job cannot authenticate its publisher.
+Separate physical machines,
 enterprise credential prompts and external review remain open under
 [#90](https://github.com/polyackiy/camoufox-profile-manager/issues/90).
 

@@ -1027,3 +1027,63 @@ def test_persistent_background_task_times_out_before_click(monkeypatch):
     monkeypatch.setattr(harness.time, "sleep", lambda delay: None)
     with pytest.raises(RuntimeError, match="timed out"):
         harness.wait_for_external_firefox("native")
+
+
+@pytest.mark.parametrize(
+    "host,machine,filename,architecture",
+    [
+        ("linux", "x86_64", "camoufox-pm-linux-x86_64.tar.gz", "x86_64"),
+        ("win32", "AMD64", "camoufox-pm-windows-x86_64-setup.exe", "x86_64"),
+        ("darwin", "arm64", "camoufox-pm-macos-arm64.dmg", "arm64"),
+        ("darwin", "x86_64", "camoufox-pm-macos-x86_64.dmg", "x86_64"),
+    ],
+)
+def test_desktop_package_matches_build_checksum_and_host(
+    monkeypatch, tmp_path, host, machine, filename, architecture
+):
+    import hashlib
+
+    monkeypatch.setattr(harness, "ROOT", tmp_path)
+    monkeypatch.setattr(harness, "sys", SimpleNamespace(platform=host))
+    monkeypatch.setattr(harness.platform, "machine", lambda: machine)
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / ("other-" + filename)).write_bytes(b"stale artifact")
+    package = dist / filename
+    package.write_bytes(b"installer")
+    digest = hashlib.sha256(b"installer").hexdigest()
+    checksum = dist / (filename + ".sha256")
+    checksum.write_text(f"{digest}  {filename}\n")
+    assert harness.desktop_package() == (
+        package,
+        {"architecture": architecture, "sha256": digest, "bytes": 9},
+    )
+    checksum.write_text(f"{digest}  other-{filename}\n")
+    with pytest.raises(RuntimeError, match="checksum"):
+        harness.desktop_package()
+
+
+def test_second_install_refuses_changed_package_even_with_updated_checksum(monkeypatch, tmp_path):
+    import hashlib
+
+    monkeypatch.setattr(harness, "ROOT", tmp_path)
+    monkeypatch.setattr(harness, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(harness.platform, "machine", lambda: "x86_64")
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    package = dist / "camoufox-pm-linux-x86_64.tar.gz"
+    checksum = dist / (package.name + ".sha256")
+
+    def build(content):
+        package.write_bytes(content)
+        checksum.write_text(f"{hashlib.sha256(content).hexdigest()}  {package.name}\n")
+
+    build(b"first")
+    _, expected = harness.desktop_package()
+    package.write_bytes(b"other")
+    with pytest.raises(RuntimeError, match="checksum"):
+        harness.desktop_package()
+    build(b"other")
+    with pytest.raises(RuntimeError, match="changed"):
+        harness.install_copy(tmp_path / "second", expected_package=expected)
+    assert not (tmp_path / "second").exists()
