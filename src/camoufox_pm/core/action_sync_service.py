@@ -165,6 +165,13 @@ class CaptureLaunch:
         public = {
             **normal,
             "addons": [*(normal.get("addons") or []), str(self._addon)],
+            # A late animation frame can arrive after the next wheel's
+            # starting position. Keep Gecko's native units and default action,
+            # but complete mouse-wheel movement without the animation tail.
+            "firefox_user_prefs": {
+                **(normal.get("firefox_user_prefs") or {}),
+                "general.smoothScroll.mouseWheel": False,
+            },
             "executable_path": str(self._executable),
         }
         if public.pop("persistent_context", False) is not True:

@@ -245,6 +245,7 @@ async def test_private_capture_configuration_never_enters_launch_receipt(
             return await super().start()
 
     def sdk_options(**options):
+        assert options["firefox_user_prefs"]["general.smoothScroll.mouseWheel"] is False
         public.append(dict(options.get("env") or {}))
         return {"env": public[-1].copy()}
 

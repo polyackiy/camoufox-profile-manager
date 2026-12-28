@@ -256,8 +256,10 @@ rectangle, link and destination at preflight and delivery. A page may still
 change the meaning of its controls or react to a click. A document change
 ends the session. A pending command must settle before admission is released.
 
-The wheel adapter observes movement after a trusted wheel input in the
-leader. It preserves the native unit and forwards bounded changes in one
+The leader launch disables Firefox's mouse-wheel animation for this browser
+session. This prevents a late animation frame from crossing into the next
+gesture. Regular launches and followers keep their usual settings. The wheel
+adapter observes actual movement after trusted input in the leader. It preserves the native unit and forwards bounded changes in one
 scroll region's actual position. The follower checks the region's bounds,
 starting position, document and hit again during the final evaluation. It
 applies a single instant scroll with no native wheel or delayed follow-up.

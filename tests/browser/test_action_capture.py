@@ -45,7 +45,8 @@ ADD_SCROLL_REGION = """() => {
     region.id = 'scroll-region';
     region.style = 'position:fixed;left:380px;top:230px;width:230px;height:130px;' +
       'overflow:auto;scrollbar-width:none';
-    region.innerHTML = Array.from({length: 1000}, (_, i) =>
+    // Keep room for 65 full notches even without intermediate frames.
+    region.innerHTML = Array.from({length: 2000}, (_, i) =>
       `<em style="display:block;height:50px">Ordinary page region · ${i + 1}</em>`).join('');
     region.addEventListener('scroll', () => {region.dataset.movedAt = String(performance.now());});
     document.body.appendChild(region);
