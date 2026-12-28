@@ -472,6 +472,25 @@ def wait_for(check, seconds=90):
     raise RuntimeError("Installed acceptance condition timed out")
 
 
+def wait_for_external_firefox(native_control):
+    """Wait for the hosted Windows image's unrelated Firefox task, before any click."""
+
+    def idle():
+        sample = {}
+        record_ambiguous_browser_checks(sample, native_control=native_control)
+        return not any(
+            row.get("result") == "ambiguous"
+            and row.get("engine") == "system_browser"
+            and row.get("background_task") is True
+            and row.get("ancestry") == "outside_current_ancestry"
+            for row in sample["browser_process_checks"]
+        )
+
+    if not idle():
+        print("Installed acceptance: waiting for system Firefox background task", flush=True)
+        wait_for(idle, seconds=30)
+
+
 def cleanup_native_slots(work):
     """Delete only UUID slots recorded by these disposable installations."""
     from camoufox_pm.sync.control import ControlStore
@@ -769,6 +788,8 @@ class Device:
 
     @contextlib.contextmanager
     def checked_profile_operation(self):
+        if sys.platform == "win32" and getattr(self, "native_control", None):
+            wait_for_external_firefox(self.native_control)
         with self.page.expect_response(
             lambda response: (
                 response.request.method == "POST" and "/api/v1/sync/profiles/" in response.url
@@ -860,6 +881,68 @@ def prepare_profile_backup(device, profile_id, report=None):
     )
 
 
+_MAX_DESCENDANTS = 128
+
+
+def pin_owned_descendants(manager, driver_pid, evidence):
+    """Keep psutil birth identities private across loss of driver ancestry."""
+    from camoufox_pm.sync import quiescence
+
+    try:
+        driver = psutil.Process(driver_pid)
+        if manager.poll() is not None or psutil.Process(manager.pid) not in driver.parents():
+            evidence["snapshot"] = "ownership_unconfirmed"
+            return []
+        children = driver.children(recursive=True)
+        if len(children) > _MAX_DESCENDANTS:
+            evidence["snapshot"] = "limit_exceeded"
+            return []
+        browsers = 0
+        for child in children:
+            try:
+                if child.name().lower() in quiescence._BROWSER_NAMES and child.is_running():
+                    browsers += 1
+            except psutil.NoSuchProcess:
+                continue
+        evidence.update(
+            snapshot="observed" if browsers else "no_browser",
+            descendants=len(children),
+            browsers=browsers,
+        )
+        return children
+    except Exception:
+        evidence["snapshot"] = "inspection_unavailable"
+        return []
+
+
+def check_owned_exit(children, evidence):
+    # No grace period or second walk: sample the same identities immediately
+    # after Close, even if they have been orphaned or their PIDs were reused.
+    if not children:
+        evidence["after_close"] = "unverified"
+        return
+    running = zombies = unavailable = 0
+    for child in children:
+        try:
+            if child.is_running():
+                if child.status() == psutil.STATUS_ZOMBIE:
+                    zombies += 1
+                elif child.is_running():
+                    running += 1
+        except psutil.ZombieProcess:
+            zombies += 1
+        except psutil.NoSuchProcess:
+            continue
+        except Exception:
+            unavailable += 1
+    evidence.update(
+        after_close="unverified" if unavailable else "running" if running else "exited",
+        running=running,
+        zombies=zombies,
+        unavailable=unavailable,
+    )
+
+
 def observe(device, profile_id, site, stage, report=None):
     # Keep the ordinary automatic scheduler enabled. An accepted additive backup
     # finishes and releases admission before a one-shot browser launch; fresh or
@@ -878,21 +961,34 @@ def observe(device, profile_id, site, stage, report=None):
             },
         },
     )
+    evidence = {}
+    children = []
     try:
         # Prove real packaged SDK wiring, not merely stand-in resolver shapes.
         # This identity stays private; successful acceptance implies resolution.
         assert type(launched.get("process_id")) is int and launched["process_id"] > 0
         result = wait_for(lambda: Probe.reports.get(stage), seconds=120)
         assert not result.get("error") and result["httpOnly"] and result["authenticated"]
-        return result
+        if report is not None:
+            report.setdefault("owned_process_checks", {})[stage] = evidence
+            children = pin_owned_descendants(device.process, launched["process_id"], evidence)
     finally:
-        device.call("/browsers/close-all", {})
+        try:
+            device.call("/browsers/close-all", {})
+        finally:
+            if evidence:
+                check_owned_exit(children, evidence)
         if report is not None and getattr(device, "native_control", None) is not None:
             observed = {}
             record_ambiguous_browser_checks(observed, native_control=device.native_control)
             report.setdefault("close_process_checks", {})[stage] = observed[
                 "browser_process_checks"
             ]
+    if report is not None and (
+        evidence["snapshot"] != "observed" or evidence["after_close"] != "exited"
+    ):
+        raise RuntimeError("Owned browser exit could not be confirmed")
+    return result
 
 
 def exercise(owner, recipient, relay_url, registration, site, report):
@@ -968,6 +1064,8 @@ def exercise(owner, recipient, relay_url, registration, site, report):
     expect(dialog.get_by_text("Sync status needs verification", exact=True)).to_be_visible()
     recipient.assert_password_cleared(dialog)
     recipient.unlock(dialog)
+    if sys.platform == "win32" and recipient.native_control:
+        wait_for_external_firefox(recipient.native_control)
     dialog.get_by_role("button", name="Get latest profile", exact=True).click()
     expect(dialog.get_by_text("Ready on this device", exact=True)).to_be_visible()
     imported = recipient.call("/sync/profiles")["profiles"][0]["local_id"]

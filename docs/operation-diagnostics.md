@@ -265,3 +265,18 @@ PIDs and event contents stay out of the response.
 See Microsoft's [Code Integrity event descriptions](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/operations/event-id-explanations),
 [block event fields](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/operations/appcontrol-debugging-and-troubleshooting)
 and [inbox policy identifiers](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/operations/inbox-appcontrol-policies).
+
+### Windows system Firefox observation
+
+In the [installed Windows run](https://github.com/polyackiy/camoufox-profile-manager/actions/runs/52246142436/job/161566555137)
+the first two close checks each confirmed exit of all nine pinned descendants.
+The subsequent 409 at the owner retrieval step reported two ambiguous
+system Firefox background tasks outside current manager ancestry. This
+observation applies to that run. It cannot establish the cause of the earlier
+opt-in refusal in #145.
+
+On the disposable Windows runner the harness now waits up to 30 seconds for
+an observed external system Firefox background task to finish before the UI
+mutation. A timeout fails the check. The installed manager checks quiescence
+independently, including any process that starts during the operation. No
+browser is exempted, no process is signalled and no failed mutation is repeated.
