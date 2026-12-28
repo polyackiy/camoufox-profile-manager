@@ -36,8 +36,9 @@ explicitly opt-in; automatic application replacement remains disabled.
    completed workflow engine. The [architecture](interactive-synchronizer-design.md)
    records leader/target selection, trusted capture, tab mapping, stop/drain and
    security gates. The [live panel tests](action-capture-feasibility.md) exercise a local
-   administrator session with real profiles. Ordinary-site playback (#162)
-   and full installed security acceptance (#163) remain open.
+   administrator session with real profiles and optional HTTPS document checks.
+   Broader site and input testing (#162) and full installed security acceptance
+   (#163) remain open.
    Normal profile launches do not enable capture.
 2. Continue classifying the remaining Windows activation and shutdown incidents in
    [#145](https://github.com/polyackiy/camoufox-profile-manager/issues/145). The
@@ -104,7 +105,7 @@ remains disabled under its separate trust and platform acceptance requirements.
 - Proxy health is visible in the profiles list: a check leaves its answer in the
   row — exit address, country, latency, and a green, amber or red dot — and a
   selection can be checked in one go. On demand only; nothing polls.
-- The browser suite no longer touches the internet: pages come from a loopback
+- The default browser suite stays offline and pages come from a loopback
   server, and the exit address a launch would look up is named instead. A run
   can no longer fail on someone else's rate limit.
 - The web UI runs on Next 16 and ESLint 10, with linting moved from the removed

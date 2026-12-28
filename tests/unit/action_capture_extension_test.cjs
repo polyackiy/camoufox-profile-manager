@@ -8,17 +8,21 @@ const documentId = '07'.repeat(16);
 const event = () => ({listeners: [], addListener(fn) { this.listeners.push(fn); }});
 let nativeMessages = [], stopped = false, sent = [];
 const native = {onDisconnect:event(),onMessage:event(),postMessage(v){nativeMessages.push(v)},disconnect(){stopped=true}};
-const browser = {runtime:{id:'addon',connectNative(){return native},onMessage:event()},tabs:{onRemoved:event(),onCreated:event(),onActivated:event(),onUpdated:event(),sendMessage(tab,v){sent.push(v);return Promise.resolve({armed:true})}}};
+const browser = {runtime:{id:'addon',connectNative(){return native},onConnect:event()},tabs:{onRemoved:event(),onCreated:event(),onActivated:event(),onUpdated:event()}};
+const makePort = (sender,out) => ({sender,onMessage:event(),onDisconnect:event(),postMessage(v){out.push(v)},disconnect(){this.closed=true}});
 vm.runInNewContext(fs.readFileSync(path.join(root,'background.js'),'utf8'),{CPM_CAPTURE_CONFIG:{host:'host',generation:'g',origin:'https://site.test'},browser,URL});
-const receive=browser.runtime.onMessage.listeners[0];
+const connect=browser.runtime.onConnect.listeners[0];
 const sender={id:'addon',frameId:0,url:'https://site.test/?private',tab:{id:8,active:true}};
+const port = makePort(sender,sent);
+connect(port);
+const receive=port.onMessage.listeners[0];
 receive({kind:'ready',document:documentId,width:900,height:700},sender);
 assert.equal(nativeMessages.length,1);
 native.onMessage.listeners[0]({arm:true});
 const inputMessage = {kind:'click',generation:'g',document:documentId,width:900,height:700,x:10,y:20};
 receive(inputMessage,sender);
 assert.equal(nativeMessages.length,1,'Input must wait for the tab to confirm arm');
-await Promise.resolve();
+receive({kind:'armed',generation:'g',document:documentId});
 assert.equal(nativeMessages.length,2);
 assert.equal(nativeMessages[1].kind,'armed');
 assert.equal(nativeMessages[1].tab,8);
@@ -36,39 +40,68 @@ assert.equal(sent[0].document,documentId);
 assert.equal(nativeMessages[3].origin,'https://site.test');
 assert.equal(JSON.stringify(nativeMessages).includes('private'),false);
 for(const other of [{...sender,id:'different'},{...sender,frameId:3}]) {
- receive({kind:'click',generation:'g'},other);
+ const rejected=makePort(other,[]);
+ connect(rejected);
+ assert.equal(rejected.closed,true);
+ assert.equal(rejected.onMessage.listeners.length,0);
 }
 assert.equal(nativeMessages.length,4);
 browser.tabs.onUpdated.listeners[0](8,{url:'https://other.test'});
 assert.equal(stopped,true);
+assert.equal(port.closed,true);
 receive({kind:'click',generation:'g'},sender);
 assert.equal(nativeMessages.length,4);
+// A disconnect, a second document or a stale acknowledgement ends the
+// generation. A fresh port cannot take over an already reviewed binding.
+for (const mode of ['disconnect', 'replace', 'stale']) {
+  const localNative = makePort(null, []);
+  const runtime = {id:'addon', onConnect:event(), connectNative:()=>localNative};
+  vm.runInNewContext(fs.readFileSync(path.join(root,'background.js'),'utf8'),{
+    CPM_CAPTURE_CONFIG:{host:'host',generation:'g',origin:'https://site.test'},
+    browser:{runtime,tabs:browser.tabs},URL,
+  });
+  const first=makePort(sender,[]);
+  runtime.onConnect.listeners[0](first);
+  first.onMessage.listeners[0]({kind:'ready',document:documentId,width:900,height:700});
+  localNative.onMessage.listeners[0]({arm:true});
+  if (mode === 'disconnect') first.onDisconnect.listeners[0]();
+  if (mode === 'replace') runtime.onConnect.listeners[0](makePort(sender,[]));
+  if (mode === 'stale') first.onMessage.listeners[0]({kind:'armed',generation:'old',document:documentId});
+  assert.equal(first.closed,true);
+  assert.equal(localNative.closed,true);
+  const retry=makePort(sender,[]);
+  runtime.onConnect.listeners[0](retry);
+  assert.equal(retry.closed,true);
+}
 console.log('background acknowledgement, origin, sender/frame and stop contracts passed');
 
 // Opaque shadow hosts can hide editable descendants from composedPath().
 const shadowRoots = new WeakMap(), listeners = new Map(), contentMessages = [];
-class Element { get openOrClosedShadowRoot() {return shadowRoots.get(this)||null;} constructor(tag='div') { this.tag=tag; this.isContentEditable=false; this.clientWidth=0; this.clientHeight=0; this.scrollWidth=0; this.scrollHeight=0; } matches(){return ['input','textarea','iframe'].includes(this.tag)} }
+class Element { get openOrClosedShadowRoot() {return shadowRoots.get(this)||null;} constructor(tag='div') { this.tag=tag; this.localName=tag; this.isContentEditable=false; this.clientWidth=0; this.clientHeight=0; this.scrollWidth=0; this.scrollHeight=0; } matches(){return ['input','textarea','iframe'].includes(this.tag)} }
 class HTMLLabelElement extends Element {}
+class HTMLButtonElement extends Element {}
 const scroller = new Element('section');
 Object.assign(scroller, {clientWidth:300,clientHeight:150,scrollWidth:300,scrollHeight:900,
   scrollLeft:0,scrollTop:0,isConnected:true,
   getBoundingClientRect(){return {left:0,top:0,width:300,height:150}}});
 let hit, pending, clock = 0;
 const doc={elementFromPoint(){return hit}, scrollingElement:null,addEventListener(type,fn){listeners.set(type,fn)},removeEventListener(type){listeners.delete(type)}};
+const location = {protocol:'https:',hostname:'localhost'};
 const win={}; win.top=win;
-const contentBrowser={runtime:{onMessage:event(),sendMessage(v){contentMessages.push(v);return Promise.resolve()}}};
+const pagePort=makePort(null,contentMessages);
+const contentBrowser={runtime:{connect:()=>pagePort}};
 const helpers = fs.existsSync(path.join(root, 'wheel.js'))
   ? fs.readFileSync(path.join(root, 'wheel.js'), 'utf8') : '';
 const content = fs.readFileSync(path.join(root, 'content.js'), 'utf8');
 vm.runInNewContext(helpers + '\n' + content, {
-  browser:contentBrowser,document:doc,window:win,crypto:{getRandomValues:(bytes)=>bytes.fill(7)},
-  innerWidth:900,innerHeight:700,Element,HTMLElement:Element,HTMLLabelElement,addEventListener(){},
+  browser:contentBrowser,location,document:doc,window:win,crypto:{getRandomValues:(bytes)=>bytes.fill(7)},
+  innerWidth:900,innerHeight:700,Element,HTMLElement:Element,HTMLLabelElement,HTMLButtonElement,addEventListener(){},
   performance:{now(){return clock}},
   setTimeout(fn){pending=fn; return 1},clearTimeout(){pending=undefined},
   getComputedStyle(node){return {overflowX:node.overflowX || 'auto',overflowY:'auto',direction:'ltr',
     scrollSnapType:'none',writingMode:'horizontal-tb'}},
 });
-contentBrowser.runtime.onMessage.listeners[0]({kind:'arm',generation:'g',document:documentId});
+pagePort.onMessage.listeners[0]({kind:'arm',generation:'g',document:documentId});
 const opaque=new Element(); shadowRoots.set(opaque, {mode:'closed'});
 const input=new Element('input'), normal=new Element('button');
 const click=(target, trusted=true)=>({isTrusted:trusted,button:0,detail:1,clientX:10,clientY:20,composedPath(){return [target]}});
@@ -348,6 +381,26 @@ for (let i = 0; i < 3; i++) {
 scroller.scrollTop++;
 scroll();
 assert.equal(pending, undefined, 'No fourth movement was authorized');
+// A and B arrive together. A moves before C, but its scrollend is still
+// pending. The first changed position must not consume both A and B.
+listeners.get('wheel')(wheel);
+listeners.get('wheel')(wheel);
+scroller.scrollTop += 4;
+scroll();
+listeners.get('wheel')(wheel);
+end();
+for (let i = 0; i < 2; i++) {
+  const offset = scroller.scrollTop;
+  clock += 65;
+  scroller.scrollTop += 4;
+  scroll();
+  end();
+  assert.equal(contentMessages.at(-1).scroll_before[1], offset);
+  assert.equal(contentMessages.at(-1).scroll_after[1], offset + 4);
+}
+scroller.scrollTop++;
+scroll();
+assert.equal(pending, undefined, 'The third end must close the last queued notch');
 // A sustained burst can advance between ticks and still deliver the
 // preceding end more than one batch before the last animation frame.
 for (let i = 0; i < 3; i++) {
@@ -379,17 +432,130 @@ clock += 71;
 scroller.scrollTop++;
 scroll();
 assert.equal(pending, undefined, 'The end must not restart the burst interval');
-contentBrowser.runtime.onMessage.listeners[0]({kind:'stop'});
+// A delayed end from the previous notch can arrive after the next wheel.
+// Its timestamp predates the new input, so it cannot complete that input.
+listeners.get('wheel')({...wheel, timeStamp:clock});
+scroller.scrollTop += 5;
+scroll();
+clock += 60;
+listeners.get('wheel')({...wheel, timeStamp:clock});
+scroller.scrollTop += 0.25;
+listeners.get('scrollend')({isTrusted:true, target:scroller, timeStamp:clock - 2});
+const queuedBoundary = scroller.scrollTop;
+clock += 75;
+scroller.scrollTop += 2;
+scroll();
+end();
+assert.equal(contentMessages.at(-1).scroll_before[1], queuedBoundary);
+assert.equal(contentMessages.at(-1).scroll_after[1], queuedBoundary + 2);
+scroller.scrollTop++;
+scroll();
+assert.equal(pending, undefined, 'A stale end cannot create an extra gesture');
+
+listeners.get('wheel')({...wheel, timeStamp:clock});
+scroller.scrollTop++;
+scroll();
+clock += 60;
+listeners.get('wheel')({...wheel, timeStamp:clock});
+clock += 200;
+scroller.scrollTop++;
+listeners.get('scrollend')({isTrusted:true, target:scroller, timeStamp:clock - 202});
+clock += 251;
+scroller.scrollTop++;
+scroll();
+assert.equal(pending, undefined, 'A stale end must not reset the absolute wheel deadline');
+
+// Multiple layout notifications can describe one completion at the same
+// position. Do not spend a pending notch on an unchanged duplicate.
+listeners.get('wheel')(wheel);
+scroller.scrollTop++;
+scroll();
+listeners.get('wheel')(wheel);
+scroller.scrollTop += 0.5;
+end();
+const duplicateBoundary = scroller.scrollTop;
+clock += 10;
+end();
+clock += 10;
+scroller.scrollTop += 3;
+scroll();
+end();
+assert.equal(contentMessages.at(-1).scroll_before[1], duplicateBoundary);
+assert.equal(contentMessages.at(-1).scroll_after[1], duplicateBoundary + 3);
+
+// A zero-motion callback must not re-open the old movement indefinitely.
+listeners.get('wheel')(wheel);
+scroller.scrollTop++;
+scroll();
+listeners.get('wheel')(wheel);
+scroller.scrollTop += 0.5;
+end();
+clock += 10;
+scroll();
+clock += 31;
+scroller.scrollTop++;
+scroll();
+assert.equal(pending, undefined, 'An unchanged notification cannot extend the overlap');
+// Generic light-DOM hits may authorize only the document scroller
+// on an approved public HTTPS origin. A shadow host remains opaque.
+clock += 500;
+doc.scrollingElement = scroller;
+const generic = Object.assign(new Element('div'), {localName:'div', parentElement:scroller});
+hit = generic;
+const documentWheel = {...wheel, composedPath(){return [generic, scroller]}};
+const documentScroll = () => listeners.get('scroll')({isTrusted:true,target:doc});
+const initialMessages = contentMessages.length;
+for (const [protocol, hostname] of [['https:', 'localhost'], ['https:', '127.0.0.1'], ['http:', 'www.example.org']]) {
+  Object.assign(location, {protocol, hostname});
+  listeners.get('wheel')(documentWheel);
+  scroller.scrollTop++;
+  documentScroll();
+  assert.equal(pending, undefined);
+}
+location.protocol = 'https:';
+shadowRoots.set(generic, {mode:'closed'});
+listeners.get('wheel')(documentWheel);
+scroller.scrollTop++;
+documentScroll();
+assert.equal(pending, undefined);
+shadowRoots.delete(generic);
+doc.scrollingElement = null;
+listeners.get('wheel')(documentWheel);
+scroller.scrollTop++;
+scroll();
+assert.equal(pending, undefined, 'Generic hits cannot authorize a nested scroller');
+assert.equal(contentMessages.length, initialMessages);
+doc.scrollingElement = scroller;
+for (const tag of ['body', 'main', 'p', 'div']) {
+  generic.localName = tag;
+  const before = scroller.scrollTop;
+  listeners.get('wheel')(documentWheel);
+  scroller.scrollTop += 5;
+  documentScroll();
+  listeners.get('scrollend')({isTrusted:true,target:doc});
+  assert.equal(contentMessages.at(-1).scroll_before[1], before);
+  assert.equal(contentMessages.at(-1).scroll_after[1], before + 5);
+  assert.deepEqual(Array.from(contentMessages.at(-1).scroll_rect), [0,0,900,700]);
+}
+listeners.get('wheel')(documentWheel);
+scroller.scrollTop++;
+documentScroll();
+shadowRoots.set(generic, {mode:'closed'});
+pending();
+assert.equal(contentMessages.length, initialMessages + 4, 'Recheck the live hit before dispatch');
+pagePort.onDisconnect.listeners[0]();
 assert.equal(listeners.size,0,'Stop must detach listeners');
 console.log('closed shadow, sensitive/synthetic input and listener cleanup contracts passed');
 
 // A replacement document cannot accept an arm issued for the previously reviewed one.
 const replacementListeners = new Map();
 const replacementDoc = {addEventListener(type,fn){replacementListeners.set(type,fn)},removeEventListener(type){replacementListeners.delete(type)}};
-const replacement = {runtime:{onMessage:event(),sendMessage(){return Promise.resolve()}}};
+const newPort=makePort(null,[]);
+const replacement = {runtime:{connect:()=>newPort}};
 vm.runInNewContext(fs.readFileSync(path.join(root,'content.js'),'utf8'),{browser:replacement,document:replacementDoc,window:win,crypto:{getRandomValues:(bytes)=>bytes.fill(12)},innerWidth:900,innerHeight:700,Element,HTMLLabelElement,addEventListener(){}});
-assert.equal(replacement.runtime.onMessage.listeners[0]({kind:'arm',generation:'g',document:documentId}),undefined);
+assert.equal(newPort.onMessage.listeners[0]({kind:'arm',generation:'g',document:documentId}),undefined);
 assert.equal(replacementListeners.size,0);
+assert.equal(newPort.closed,true);
 
 }
 

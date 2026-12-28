@@ -167,6 +167,21 @@ class _OwnedProcessTree:
             raise BrowserTerminationError(BROWSER_EXIT_UNCONFIRMED)
 
 
+def supports_isolated_actions(options: dict[str, Any]) -> bool:
+    """Only allow normal, isolated managed launch settings for HTTPS review."""
+    config = options.get("config", {})
+    return (
+        isinstance(config, dict)
+        and not any(
+            config.get(flag)
+            for flag in ("disableWorldIsolation", "allowMainWorld", "forceScopeAccess")
+        )
+        and not any(
+            options.get(key) for key in ("main_world_eval", "ignore_https_errors", "from_options")
+        )
+    )
+
+
 def _browser_launch_options(launch_options: dict[str, Any]) -> dict[str, Any]:
     """Preserve declared screens and keep Linux desktop input methods usable.
 
@@ -415,6 +430,7 @@ class BrowserSession:
         self.camoufox = camoufox  # AsyncCamoufox context manager instance
         self.process_id = process_id
         self._owned_processes = _OwnedProcessTree(process_id)
+        self.isolated_actions = False
         self.started_at = datetime.now()
         self.monitor_task: asyncio.Task | None = None
         self.on_exit: ExitHandler | None = None
@@ -427,6 +443,42 @@ class BrowserSession:
         self.action_capture: CaptureInput | None = None
         self.downloads: DownloadSaver | None = None
         self.checkout_files: tempfile.TemporaryDirectory[str] | None = None
+
+    def reviewed_browser(self, executable: Path, profile: Path) -> psutil.Process | None:
+        """Pin the exact persistent browser under this session's owned Playwright driver."""
+        tree = self._owned_processes
+        try:
+            if (
+                not self.isolated_actions
+                or tree.root is None
+                or tree.uncertain
+                or not tree.root.is_running()
+            ):
+                return None
+            matches = []
+            for process in (tree.root, *tree.root.children()):
+                if Path(process.exe()).resolve() != executable:
+                    continue
+                args = process.cmdline()
+                flags = [
+                    i
+                    for i, arg in enumerate(args)
+                    if arg.lower().partition("=")[0] in {"-p", "-profile", "--profile"}
+                ]
+                if len(flags) != 1:
+                    continue
+                index = flags[0]
+                if (
+                    args[index] == "-profile"
+                    and index + 1 < len(args)
+                    and Path(args[index + 1]).is_absolute()
+                    and Path(args[index + 1]).resolve() == profile
+                    and process.is_running()
+                ):
+                    matches.append(process)
+            return matches[0] if len(matches) == 1 else None
+        except (OSError, psutil.Error, ValueError):
+            return None
 
     async def terminate(self) -> None:
         """Drain one strongly owned teardown, including after caller cancellation."""
@@ -736,6 +788,7 @@ class BrowserSessionManager:
 
             process_id = _resolve_process_id(browser) or _resolve_process_id(camoufox)
             session = BrowserSession(profile_id, camoufox, process_id, socks_relay=relay)
+            session.isolated_actions = supports_isolated_actions(options)
             session.checkout_files = checkout_files
             # Expose the ready Playwright context; automation never reaches into
             # AsyncCamoufox internals or passes destination URLs at startup.

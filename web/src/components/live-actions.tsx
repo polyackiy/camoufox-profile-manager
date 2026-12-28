@@ -52,9 +52,9 @@ function ActionDialog({ profiles, running, onClose }: Props & { onClose: () => v
 
   return <Modal open title={t('Synchronize actions')} width={700} onClose={onClose}>
     <div className="space-y-4">
-      <p className="text-ink-dim">{t('Use only local test pages you control. Keep this dialog open. Sessions last up to 120 seconds.')}</p>
+      <p className="text-ink-dim">{t('Open the same HTTPS page or local test page in every profile. Keep this dialog open for up to 120 seconds.')}</p>
       {!view && <>
-        <p>{t('Select a stopped leader and 1–3 running followers. Keep exactly one tab open in each follower on the same local test page. Match all window sizes.')}</p>
+        <p>{t('Select a stopped leader and 1–3 running followers. Each follower needs one tab. Match the exact URL, zoom and window size.')}</p>
         <label className="block space-y-1">
           <span>{t('Leader')}</span>
           <select className="field" data-modal-autofocus aria-label={t('Leader')} value={leader?.id ?? ''}
@@ -75,7 +75,7 @@ function ActionDialog({ profiles, running, onClose }: Props & { onClose: () => v
             </label>)}
           </div>
         </fieldset>
-        <p>{t('Prepare opens the leader. Manually navigate its existing tab to the same test page.')}</p>
+        <p>{t('Prepare opens the leader. Open the same page in its existing tab.')}</p>
         <button className="btn btn-primary" disabled={!valid} onClick={() => {
           if (!valid || session.current) return
           setView('waiting')
@@ -93,7 +93,7 @@ function ActionDialog({ profiles, running, onClose }: Props & { onClose: () => v
           <p role="status">{ended ? (status.phase === 'failed' ? t('Failed') : t('Stopped'))
             : status.phase === 'draining' ? t('Waiting for pending actions') : t('Preparing')}</p>
           {status.phase === 'preparing' && <>
-            <p>{t('Manually open the same test page in the existing leader tab. Match the window sizes.')}</p>
+            <p>{t('Open the same page in the existing leader tab. Check the URL and layout in every window.')}</p>
             <p className="font-mono"><bdi>{status.origin}</bdi></p>
             <button type="button" className="btn btn-danger" onClick={() => void session.current?.command('stop')}>{t('Stop')}</button>
           </>}

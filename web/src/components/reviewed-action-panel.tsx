@@ -43,8 +43,16 @@ export function compatibleGroup({ sessionId, leader, followers }: ReviewedGroup)
     new Set(members.map(item => item.profileId)).size !== members.length) return false
   try {
     const url = new URL(leader.origin)
-    if (url.origin !== leader.origin || !['http:', 'https:'].includes(url.protocol) ||
-      !['localhost', '127.0.0.1'].includes(url.hostname)) return false
+    if (url.origin !== leader.origin || leader.origin.length > 128 ||
+      !['http:', 'https:'].includes(url.protocol) || url.port === '0') return false
+    if (!['localhost', '127.0.0.1'].includes(url.hostname)) {
+      const labels = url.hostname.split('.')
+      const suffix = labels.at(-1) ?? ''
+      if (url.protocol !== 'https:' || url.port || labels.length < 2 ||
+        !labels.every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) ||
+        !/^[a-z]{2,63}$/.test(suffix) ||
+        ['test', 'example', 'invalid', 'localhost', 'local', 'internal', 'onion'].includes(suffix)) return false
+    }
   } catch { return false }
   return members.every(item => item.profileId.trim() && item.origin === leader.origin &&
     item.width === leader.width && item.height === leader.height &&
@@ -116,7 +124,7 @@ export function ReviewedActionPanel({ group, status, onCommand }: Props) {
       <h2 id={title} className="text-base font-semibold">{t('Review synchronized actions')}</h2>
       <p role="status" tabIndex={-1} ref={summary} className={phase === 'running' ? 'text-signal' : 'text-ink-dim'}>{phaseLabel}</p>
     </header>
-    <p className="text-ink-dim">{t('Only clicks and scrolling are supported on these local tabs. Clicks can make permanent changes.')}</p>
+    <p className="text-ink-dim">{t('Only clicks and scrolling are shared. Check that the same controls appear in each window. Clicks can make permanent changes.')}</p>
     <ul className="divide-y divide-line border-y border-line">
       {[leader, ...followers].map((item, index) => {
         const row = matches && index > 0 ? status.followers.find(f => f.profile_id === item.profileId) : undefined
@@ -138,7 +146,7 @@ export function ReviewedActionPanel({ group, status, onCommand }: Props) {
       {t('Session or tab details changed. Review the group again.')}
     </p>}
     {phase === 'paused' && matches && !ready && <p role="alert" className="text-warn">
-      {t('Review blocked. Check 2–4 distinct profiles, exact tabs, matching local origins and equal viewports.')}
+      {t('Review blocked. Check 2–4 distinct profiles, exact tabs, matching site addresses and equal viewports.')}
     </p>}
     {matches && (status.partial || warning) && <div role="alert" className="flex gap-2 text-warn">
       <TriangleAlert size={16} className="shrink-0" aria-hidden />

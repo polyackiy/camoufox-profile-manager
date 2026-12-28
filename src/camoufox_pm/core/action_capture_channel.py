@@ -38,7 +38,9 @@ _RESPONSE_SECONDS = 4.0  # Native host waits at most five seconds for a response
 # Cold tabs may take longer to answer the extension. The host is reading
 # browser input at this point. Its five-second reply clock starts only
 # after it forwards the signed acknowledgement to the manager.
-_ARM_SECONDS = 8.0
+# Headed cold starts on Intel Macs can stall beyond eight seconds.
+# This wait is still bounded by the original review and panel liveness.
+_ARM_SECONDS = 25.0 if sys.platform == "darwin" else 8.0
 _REVIEW_SECONDS = 60.0  # Native host waits 65 seconds for the reviewed arm.
 _T = TypeVar("_T")
 

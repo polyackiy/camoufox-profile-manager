@@ -8,13 +8,19 @@ from pathlib import Path
 
 import pytest
 import uvicorn
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from playwright.async_api import async_playwright, expect
 
 from camoufox_pm.api import dependencies
 from camoufox_pm.core import action_sync_service, auth
 from camoufox_pm.core.scheduler import TaskScheduler
 from tests.browser.support import offline_launch
-from tests.browser.test_action_capture import ADD_SCROLL_REGION, SCROLL_REGION_POSITION
+from tests.browser.test_action_capture import (
+    ADD_SCROLL_REGION,
+    SCROLL_REGION_POSITION,
+    SCROLL_REGION_SETTLED,
+    hover_scroll_region,
+)
 
 
 @pytest.mark.browser
@@ -22,9 +28,92 @@ from tests.browser.test_action_capture import ADD_SCROLL_REGION, SCROLL_REGION_P
     os.environ.get("CPM_LIVE_PANEL_TEST") != "1", reason="Requires static export and Chromium"
 )
 async def test_live_panel(profile_manager, local_sites, monkeypatch):
+    await run_panel(profile_manager, local_sites.first, monkeypatch, public=False)
+
+
+@pytest.mark.browser
+@pytest.mark.skipif(
+    os.environ.get("CPM_PUBLIC_ACTION_CHECK") != "1", reason="Explicit network acceptance only"
+)
+@pytest.mark.parametrize(
+    "site",
+    [
+        "https://docs.python.org/3/library/asyncio-task.html",
+        "https://www.rfc-editor.org/rfc/rfc9110.html",
+    ],
+    ids=["python", "rfc"],
+)
+async def test_public_document_scroll(profile_manager, site, monkeypatch, request):
+    """External smoke test. Never send clicks or text to a public page."""
+    if request.config.getoption("--no-network"):
+        pytest.skip("External sites require network access")
+    await run_panel(profile_manager, site, monkeypatch, public=True)
+
+
+async def exercise_public_scroll(source, target, panel, report):
+    await source.mouse.move(440, 430)
+    await asyncio.sleep(0.4)
+    for dy in (9, -9, 9):
+        before = await source.evaluate("scrollY")
+        for _ in range(24):
+            await source.mouse.wheel(0, dy)
+            await asyncio.sleep(0.055)
+        await asyncio.sleep(0.9)
+        position = await source.evaluate("scrollY")
+        assert (position - before) * dy > 0
+        try:
+            await target.wait_for_function(
+                "goal => Math.abs(scrollY - goal) <= 0.5", arg=position, timeout=8000
+            )
+        except PlaywrightTimeoutError:
+            metrics = "[scrollY, document.scrollingElement.scrollHeight, innerHeight]"
+            pytest.fail(
+                f"Public scroll mismatch (offset, document height, viewport height): "
+                f"leader={await source.evaluate(metrics)} follower={await target.evaluate(metrics)} "
+                f"{report()}",
+                pytrace=False,
+            )
+        await expect(panel.get_by_role("status")).to_have_text("Running")
+    await expect(panel.get_by_text("Last acknowledged: —")).to_have_count(0)
+    await panel.get_by_role("button", name="Stop").click()
+    await expect(panel.get_by_role("status")).to_have_text("Stopped", timeout=15000)
+    await source.mouse.wheel(0, 90)
+    await source.wait_for_function("goal => scrollY > goal", arg=position, timeout=8000)
+    await asyncio.sleep(0.5)
+    assert await target.evaluate("scrollY") == pytest.approx(position, abs=0.5)
+
+
+async def run_panel(profile_manager, site, monkeypatch, *, public):
+    from camoufox_pm.core.action_capture_channel import CaptureChannel
     from camoufox_pm.main import app
 
     manager = profile_manager
+    admitted = 0
+    last_position = None
+    contiguous = True
+    read_event = CaptureChannel.read_event
+
+    async def trace_event(channel, submit=None):
+        nonlocal admitted, last_position, contiguous
+        value = await read_event(channel, submit)
+        if value["kind"] == "scroll":
+            admitted += 1
+            if last_position is not None:
+                contiguous &= value["scroll_before"] == last_position
+            last_position = value["scroll_after"]
+        return value
+
+    monkeypatch.setattr(CaptureChannel, "read_event", trace_event)
+
+    def report():
+        attempt = manager.action_controller._attempt
+        if attempt is None:
+            return "no session"
+        return (
+            f"phase={attempt.phase} reason={attempt.reason} "
+            f"admitted={admitted} contiguous={contiguous} last={last_position}"
+        )
+
     monkeypatch.setattr(dependencies, "_profile_manager", manager)
     monkeypatch.setattr(dependencies, "_storage_manager", manager.storage)
     scheduler = TaskScheduler(manager.storage, manager)
@@ -46,8 +135,15 @@ async def test_live_panel(profile_manager, local_sites, monkeypatch):
     monkeypatch.setattr(manager, "_launch_browser", offline)
     password = "disposable-test-password"
     await manager.storage.create_user(auth.new_user_id(), "admin", auth.hash_password(password))
-    leader = await manager.create_profile("Panel leader", generate_fingerprint=False)
-    follower = await manager.create_profile("Panel follower", generate_fingerprint=False)
+    # Match the device preset for external pages. Different font metrics
+    # can wrap paragraphs differently even with identical window sizes.
+    preset = "windows:0" if public else None
+    leader = await manager.create_profile(
+        "Panel leader", generate_fingerprint=False, fingerprint_preset=preset
+    )
+    follower = await manager.create_profile(
+        "Panel follower", generate_fingerprint=False, fingerprint_preset=preset
+    )
 
     async def open_site(profile_id):
         async with asyncio.timeout(150):
@@ -58,8 +154,14 @@ async def test_live_panel(profile_manager, local_sites, monkeypatch):
         # On cold Intel runners the headed browser can still be starting
         # when its first tab appears. Wait for this document before installing
         # the fixture. The review and all input checks keep their own deadlines.
-        response = await page.goto(local_sites.first, wait_until="domcontentloaded", timeout=90_000)
+        response = await page.goto(
+            site, wait_until="load" if public else "domcontentloaded", timeout=90_000
+        )
         assert response is not None and response.ok
+        if public:
+            assert page.url == site
+            await page.evaluate("document.fonts.ready")
+            return page
         await page.evaluate("""() => {
             document.body.innerHTML = '<button style="width:100px;height:60px">Click</button>';
             document.body.dataset.clicks = '0';
@@ -115,31 +217,55 @@ async def test_live_panel(profile_manager, local_sites, monkeypatch):
                 panel = ui.get_by_role("region", name="Review synchronized actions")
                 await expect(panel.get_by_role("status")).to_have_text("Paused", timeout=20000)
                 await expect(panel.get_by_role("button", name="Start")).to_be_disabled()
-                # Give cold macOS extension startup the same interval as
-                # the native gate before any input is sent.
-                if sys.platform == "darwin":
-                    await asyncio.sleep(12)
-                await source.locator("button").click()
+                await source.bring_to_front()
+                await source.wait_for_function(
+                    "document.visibilityState === 'visible'", timeout=5000
+                )
+                if not public:
+                    await source.locator("button").click()
                 await panel.get_by_role("checkbox").check()
                 await panel.get_by_role("button", name="Start").click()
-                await expect(panel.get_by_role("status")).to_have_text("Running", timeout=15000)
+                await expect(panel.get_by_role("status")).to_have_text(
+                    "Running", timeout=35000 if sys.platform == "darwin" else 15000
+                )
+                await source.bring_to_front()
+                # Match the controller gate. On cold Linux and Mac hosts the extension can
+                # acknowledge arming before the browser can deliver input.
+                if sys.platform in ("darwin", "linux"):
+                    await asyncio.sleep(12)
+                if public:
+                    await exercise_public_scroll(source, target, panel, report)
+                    await browser.close()
+                    return
                 clicks = target.locator("body")
                 await expect(clicks).to_have_attribute("data-clicks", "0")
-                await source.bring_to_front()
                 await source.locator("button").click()
                 await expect(clicks).to_have_attribute("data-clicks", "1", timeout=8000)
-                await source.locator("#scroll-region").hover()
-                await asyncio.sleep(0.3)
+                await hover_scroll_region(source)
                 for _ in range(24):
                     await source.mouse.wheel(0, 9)
                     await asyncio.sleep(0.06)
-                await asyncio.sleep(0.6)
+                # A queued final tick can start after a quiet compositor frame.
+                # Sample the leader only after the input burst has drained.
+                await asyncio.sleep(0.9)
+                await source.wait_for_function(SCROLL_REGION_SETTLED, timeout=8000)
                 position = await source.evaluate(SCROLL_REGION_POSITION)
                 assert position > 0
-                await target.wait_for_function(
-                    f"goal => Math.abs({SCROLL_REGION_POSITION} - goal) <= 0.5",
-                    arg=position,
-                    timeout=8000,
+                try:
+                    await target.wait_for_function(
+                        f"goal => Math.abs({SCROLL_REGION_POSITION} - goal) <= 0.5",
+                        arg=position,
+                        timeout=8000,
+                    )
+                except PlaywrightTimeoutError:
+                    pytest.fail(
+                        f"Scroll mismatch: expected={position} "
+                        f"leader={await source.evaluate(SCROLL_REGION_POSITION)} "
+                        f"follower={await target.evaluate(SCROLL_REGION_POSITION)} {report()}",
+                        pytrace=False,
+                    )
+                assert await source.evaluate(SCROLL_REGION_POSITION) == pytest.approx(
+                    position, abs=0.5
                 )
                 await expect(panel.get_by_text("Last acknowledged: —")).to_have_count(0)
                 await panel.get_by_role("button", name="Stop").click()

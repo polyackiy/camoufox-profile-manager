@@ -245,6 +245,7 @@ async def test_private_capture_configuration_never_enters_launch_receipt(
             return await super().start()
 
     def sdk_options(**options):
+        assert options["firefox_user_prefs"]["general.smoothScroll.mouseWheel"] is False
         public.append(dict(options.get("env") or {}))
         return {"env": public[-1].copy()}
 
@@ -296,7 +297,7 @@ async def test_prepared_options_refuse_revoked_cookie_before_issuing_capability(
 @pytest.mark.parametrize(
     "origin", ["https://example.test", "https://localhost/path", "http://localhost@elsewhere.test"]
 )
-def test_prepared_playback_is_restricted_to_canonical_loopback_origins(origin):
+def test_prepared_playback_rejects_reserved_domains_and_malformed_origins(origin):
     from camoufox_pm.core.action_sync_service import _reviewed_origin
 
     with pytest.raises(ActionSyncUnavailable):
@@ -322,3 +323,109 @@ async def test_prepared_launch_refuses_protocol_logging(monkeypatch, tmp_path, v
     with pytest.raises(ActionSyncUnavailable):
         await capture.options({"persistent_context": True, "headless": False})
     authority.is_authenticated.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://docs.python.org",
+        "https://www.rfc-editor.org",
+        "https://a-b.org",
+        "https://localhost:8000",
+        "http://127.0.0.1",
+    ],
+)
+def test_review_exact_origins(origin):
+    from camoufox_pm.core.action_sync_service import _reviewed_origin
+
+    assert _reviewed_origin(origin) == origin
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://example.org",
+        "https://localhost:0",
+        "https://localhost:443",
+        "https://user@example.org",
+        "https://example.org:8443",
+        "https://-example.org",
+        "https://example.org/",
+        "https://example.org#fragment",
+        "https://example.org?p",
+        "https://*.example.org",
+        "https://exAmple.org",
+        "https://a..org",
+        "https://example.org.",
+        "https://[::1]",
+        "https://10.0.0.1",
+        "https://example.local",
+        "https://foo.localhost",
+        "https://127.1",
+        "https://example.org\n",
+        "https://example.org\\@another.org",
+    ],
+)
+def test_reject_ambiguous_origins(origin):
+    from camoufox_pm.core.action_sync_service import _reviewed_origin
+
+    with pytest.raises(ActionSyncUnavailable):
+        _reviewed_origin(origin)
+
+
+def test_same_document_urls_pin_exact_single_tab_and_private_route():
+    from camoufox_pm.core.action_sync_service import _same_document_urls
+
+    origin = "https://docs.python.org"
+    url = origin + "/path?key=value#part"
+    source = SimpleNamespace(url=url, is_closed=lambda: False)
+    page = SimpleNamespace(url=url, is_closed=lambda: False)
+    leader = SimpleNamespace(context=SimpleNamespace(pages=[source]))
+    follower = SimpleNamespace(context=SimpleNamespace(pages=[page]))
+    cohort = ((follower, page),)
+    assert _same_document_urls(leader, cohort, origin, url)
+    for changed in (origin + "/path", url + "2", origin + ".other.org/path"):
+        source.url = changed
+        assert not _same_document_urls(leader, cohort, origin, url)
+    source.url = url
+    follower.context.pages = [SimpleNamespace(url=url, is_closed=lambda: False)]
+    assert not _same_document_urls(leader, cohort, origin, url)
+    follower.context.pages = [page]
+    leader.context.pages.append(page)
+    assert not _same_document_urls(leader, cohort, origin, url)
+
+
+def test_reviewed_browser_binds_owned_managed_image_and_profile(tmp_path):
+    image = tmp_path / "managed"
+    profile = tmp_path / "profile"
+    child = SimpleNamespace(
+        exe=lambda: str(image),
+        cmdline=lambda: ["browser", "-profile", str(profile)],
+        is_running=lambda: True,
+    )
+    children = [child]
+    driver = SimpleNamespace(
+        exe=lambda: str(tmp_path / "driver"), children=lambda: children, is_running=lambda: True
+    )
+    session = BrowserSession("follower", None)
+    session._owned_processes.root = driver
+    assert session.reviewed_browser(image, profile) is None
+    session.isolated_actions = True
+    assert session.reviewed_browser(image, profile) is child
+    assert session.reviewed_browser(tmp_path / "other", profile) is None
+    assert session.reviewed_browser(image, tmp_path / "other") is None
+    children.append(child)
+    assert session.reviewed_browser(image, profile) is None
+    children.pop()
+    child.cmdline = lambda: ["browser", "-profile", str(profile), "--profile=other"]
+    assert session.reviewed_browser(image, profile) is None
+
+
+def test_reject_unsafe_https_launch_options():
+    from camoufox_pm.core.browser_session import supports_isolated_actions
+
+    assert supports_isolated_actions({"config": {"screen.width": 1200}})
+    for flag in ("disableWorldIsolation", "allowMainWorld", "forceScopeAccess"):
+        assert not supports_isolated_actions({"config": {flag: True}})
+    for option in ("main_world_eval", "ignore_https_errors", "from_options"):
+        assert not supports_isolated_actions({option: True})

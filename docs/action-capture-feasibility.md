@@ -22,11 +22,34 @@ click delivery, rapid scrolling, matching final positions and isolation after St
 The administrator interface and API run from source. An installed desktop
 manager and physical mouse or trackpad require separate acceptance.
 
+## Optional public document check
+
+Use a machine with internet access and the same temporary profile setup.
+This test contacts Python documentation and RFC Editor over HTTPS. It sends
+three rapid wheel bursts with a direction reversal, checks the final positions
+after each burst and confirms that Stop leaves the follower stationary. It
+does not click, submit forms or enter text on the sites. It is excluded from
+offline CI. Both disposable profiles use the same device preset and viewport.
+Check page zoom, fonts and responsive layout when using existing profiles.
+Different line wrapping can change the total document height even when the
+windows match. A size mismatch stops playback before scrolling that region.
+Public layout or availability changes can affect this check.
+
+```sh
+CPM_PUBLIC_ACTION_CHECK=1 uv run --no-sync pytest -m browser -q tests/browser/test_live_action_panel.py -k public_document
+```
+
+Offline acceptance also checks an isolated HTTPS document with substituted
+page-world DOM methods, replacement targets and a nested region. The browser
+routes that test document locally. It does not depend on third-party websites.
+
 ## What the gate checks
 
 Two disposable local browser profiles open a controlled local page. An
 origin-limited Firefox WebExtension in the leader captures trusted top-frame
-single clicks and bounded wheel input. Its background sends messages through
+single clicks and bounded wheel input. A single extension port carries the
+document handshake and ordered input. Disconnecting or replacing the port
+ends capture without reconnecting or retrying input. The background sends messages through
 Firefox Native Messaging to a separate console host. The probe authenticates a
 launch-scoped key and challenge, then checks the actual native-host ancestry,
 browser executable, profile path and browser process birth time. An extension ID
@@ -149,7 +172,7 @@ profiles and the source manager with its frozen native helper.
 ## Boundaries still blocking a user preview
 
 - [#162](https://github.com/polyackiy/camoufox-profile-manager/issues/162): manager-owned admission, administrator cookie authority, exact live session/tab mappings, private IPC access restrictions, installed-host discovery, ordered playback, bounded I/O and stop/drain integration with workflows, updates and shutdown.
-- The loopback adapter uses trusted wheel events and reads the source region's
+- The wheel adapter uses trusted wheel events and reads the source region's
   actual scroll offsets. The event path and the live hit must resolve to the
   same scroll region. A direction change starts from a fresh measurement.
   The follower applies measured offsets after checking its own starting
@@ -157,7 +180,7 @@ profiles and the source manager with its frozen native helper.
   their browser-reported units. Variations in direction on an unavailable axis
   can accompany real movement on the available axis. Every axis that actually
   moves must resolve to the same reviewed region. Physical-device and
-  ordinary-site acceptance remain open. See [MDN's unit contract](https://developer.mozilla.org/en-US/docs/Web/API/WheelEvent/deltaMode)
+  broader site acceptance remain open. See [MDN's unit contract](https://developer.mozilla.org/en-US/docs/Web/API/WheelEvent/deltaMode)
   and the [upstream input implementation](https://github.com/daijro/camoufox/blob/main/browser/additions/juggler/protocol/PageHandler.js).
 - [#163](https://github.com/polyackiy/camoufox-profile-manager/issues/163): explicit paused controller, reviewed origins and compatible viewports, visible selected targets, tab mapping, EN/RU/zh-CN controls and native/security acceptance.
 - No arbitrary attachment to running profiles, physical-device parity, browser

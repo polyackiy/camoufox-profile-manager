@@ -1,6 +1,6 @@
 # Interactive profile action synchronization
 
-## Local preview
+## Local administrator preview
 
 The Profiles page connects a local administrator to real managed browser
 profiles. Ordinary profile launches do not capture input. Device snapshot sync
@@ -10,15 +10,18 @@ and [workflows](automation.md) are separate features.
    Anonymous mode, API keys, remote access and split-origin deployments cannot
    operate the panel. Windows requires the desktop build with the console helper.
 2. Launch one to three followers. In each, leave exactly one tab on the same
-   controlled HTTP or HTTPS test page at `127.0.0.1` or `localhost`. Use a
-   different port from the manager. Start with profiles of equal window size.
+   HTTPS page. Use a DNS hostname on the default port. Local tests can use
+   HTTP or HTTPS at `127.0.0.1` or `localhost` on a different port from the manager.
+   Use the managed Camoufox build and match window size, zoom and layout.
 3. Choose **Synchronize actions**, select a stopped leader and the followers,
    then choose **Prepare**. Open that test page in the leader's existing tab.
    Check the actual pages, profile IDs, origin and viewport sizes before
-   confirming. The panel omits paths and query strings. Matching origins and
-   geometry alone cannot guarantee that buttons do the same thing.
+   confirming. On external sites the manager compares the complete URLs,
+   including queries and fragments. The panel displays only the origin.
+   Even matching URLs may show different buttons in different accounts.
+   Use trusted sites and avoid actions with irreversible consequences.
 4. Choose **Start** to mirror supported single clicks and wheel movement.
-   Keep the panel open. Avoid forms and sensitive or irreversible actions.
+   Double-clicks are unsupported. Keep the panel open. Avoid forms and sensitive or irreversible actions.
    Playback is synthetic. Text, passwords, paste and keyboard input are excluded.
 5. Choose **Stop** or **Pause** to end capture and drain submitted work.
    A prepared group remains open. Close the leader manually before preparing
@@ -32,8 +35,10 @@ position. The leader tab number comes from the capture extension. The
 server checks the complete group and exact leader binding on Start.
 Each command requires the originating login and a same-origin request
 from the local interface. The API accepts no event stream or navigation URL.
-The [browser tests](action-capture-feasibility.md) cover controlled pages.
-Arbitrary sites and the full installed security matrix remain outside this preview.
+The [browser tests](action-capture-feasibility.md) cover controlled pages and
+optional public documentation checks. Site changes, personalized content and
+different scroll dimensions may interrupt playback. Full installed security
+acceptance remains open.
 
 ## Internal controller status
 
@@ -242,23 +247,32 @@ that the selected tab installed its input listeners. A channel close revokes
 the run immediately. An idle native host also notices closure and disconnects
 its extension port.
 
-The first playback adapter is limited to loopback test pages. It runs a guarded
-synthetic click in the pinned document. Its final checks cover the document, exact
-URL, origin, view size and hit target together. A privileged adapter and manual
-pointer and wheel acceptance are required before using arbitrary sites. Closed
-admission remains held if an already submitted command has not settled.
+External HTTPS playback requires a managed browser with isolated evaluation.
+The manager checks the owned launcher, executable and persistent profile,
+then retains the browser process identity. It rechecks the exact open documents
+and addresses before dispatch. Camoufox Xray wrappers keep page-defined DOM
+methods out of the hit checks. A synthetic click requires the same element,
+rectangle, link and destination at preflight and delivery. A page may still
+change the meaning of its controls or react to a click. A document change
+ends the session. A pending command must settle before admission is released.
 
-The loopback wheel adapter observes movement after a trusted wheel input in the
-leader. It preserves the native unit and forwards bounded changes in one
+The leader launch disables Firefox's mouse-wheel animation for this browser
+session. This prevents a late animation frame from crossing into the next
+gesture. Regular launches and followers keep their usual settings. The wheel
+adapter observes actual movement after trusted input in the leader. It preserves the native unit and forwards bounded changes in one
 scroll region's actual position. The follower checks the region's bounds,
 starting position, document and hit again during the final evaluation. It
 applies a single instant scroll with no native wheel or delayed follow-up.
 A canceled wheel, different region, expired action or changed document rejects
-the action. Page code can move its own scroll region during real input, so
-this observation stays limited to controlled pages. The prototype supports
+the action. Page scripts can also change the scroll offset during real input.
+Only use pages whose layout and behavior you trust. The preview supports
 ordinary top-level and nested scrolling regions with matching geometry.
 Regions inside frames or shadow trees, right-to-left scrolling, snap points,
-and direct hits that could hide a closed shadow root fall outside this scope.
+and clicks on potential closed shadow hosts fall outside this scope.
+Over ordinary text on HTTPS, the leader checks for closed roots and the
+follower can scroll the top-level document directly without sending input to
+the element under the pointer. A delayed end from an earlier wheel event and
+duplicate notifications cannot consume the next pending gesture.
 If an inner region reaches its limit and the browser starts scrolling an
 outer region, that chained movement stays local to the leader.
 

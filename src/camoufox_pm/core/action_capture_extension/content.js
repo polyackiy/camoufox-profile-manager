@@ -18,11 +18,24 @@
     node.isContentEditable || (node instanceof HTMLLabelElement && node.control)
   );
 
-  function hasSensitiveAncestor(hit) {
+  function reviewWheelHit(hit, target) {
+    if (!(hit instanceof HTMLElement)) return false;
+    const external = location.protocol === 'https:' &&
+      !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+    // The isolated extension can inspect even a closed shadow root. For
+    // ordinary HTTPS pages, the privileged follower may move the document
+    // directly without delivering input to this generic element.
+    const documentScroll = external && target && target === document.scrollingElement;
+    if (!documentScroll && !wheelHitCanBeReviewed(hit)) return false;
     for (let node = hit; node; node = node.parentElement) {
-      if (sensitive(node)) return true;
+      if (sensitive(node)) return false;
+      if (!external) continue;
+      if (node.localName.includes('-') || node.assignedSlot || node.matches(
+          'label,:disabled,a[download],area[download],[role~="textbox"],[role~="searchbox"],' +
+          '[role~="combobox"],[role~="spinbutton"],[role~="listbox"],[role~="slider"]'
+      ) || (node instanceof HTMLButtonElement && node.form && node.type !== 'button')) return false;
     }
-    return false;
+    return true;
   }
 
   function capturePoint(event, path) {
@@ -34,7 +47,11 @@
     return {generation, document: documentId, width: innerWidth, height: innerHeight, x, y};
   }
 
-  const send = (value) => browser.runtime.sendMessage(value).catch(stop);
+  const port = browser.runtime.connect();
+  function send(value) {
+    if (stopped) return;
+    try { port.postMessage(value); } catch { stop(); }
+  }
 
   function cancelTimer() {
     if (wheelTimer !== null) clearTimeout(wheelTimer);
@@ -51,15 +68,11 @@
     }
     const {deltaX, deltaY, mode, size, rect, before, observed, target, point} = wheel;
     const hit = document.elementFromPoint(point.x, point.y);
-    const valid = wheelHitCanBeReviewed(hit) &&
+    const valid = reviewWheelHit(hit, target) &&
       wheelRegion(hit, deltaX, deltaY) === target &&
       wheelSize(target).every((dimension, axis) => dimension === size[axis]) &&
       wheelRect(target).every((dimension, axis) => dimension === rect[axis]);
     if (!valid) {
-      wheel = null;
-      return;
-    }
-    if (hasSensitiveAncestor(hit)) {
       wheel = null;
       return;
     }
@@ -96,8 +109,9 @@
         Math.abs(deltaX) > limit || Math.abs(deltaY) > limit ||
         (!deltaX && !deltaY)) return;
     const hit = document.elementFromPoint(point.x, point.y);
-    const eligibleHit = wheelHitCanBeReviewed(hit) && !hasSensitiveAncestor(hit);
-    const target = eligibleHit ? wheelRegion(hit, deltaX, deltaY) : null;
+    const region = wheelRegion(hit, deltaX, deltaY);
+    const eligibleHit = reviewWheelHit(hit, region || wheel?.target);
+    const target = eligibleHit ? region : null;
     // Gecko can keep a wheel transaction's old child after the list moves or
     // the wheel reverses. Independently resolve both hits to the same scroller.
     const eventHit = path.find(node => node instanceof HTMLElement);
@@ -126,10 +140,13 @@
       wheel.lastTick = now;
       wheel.event = event;
       const current = wheelPosition(target);
-      // More than two notches may arrive before the first frame. Keep
-      // only a bounded count for this unchanged starting position.
-      wheel.pendingFrames = current.every((v, i) => v === wheel.tickStart[i])
-        ? Math.min(7, wheel.pendingFrames + 1) : 0;
+      // Once multiple ticks have queued before a frame, a changed position
+      // alone cannot drain them. Only distinct trusted ends consume the queue.
+      const awaitingFrame = wheel.pendingFrames > 0 ||
+        current.every((v, i) => v === wheel.tickStart[i]) ||
+        (wheel.resumeUntil === null && wheel.endedAt?.every((v, i) => v === current[i]));
+      wheel.pendingFrames = awaitingFrame ? Math.min(7, wheel.pendingFrames + 1) : 0;
+      wheel.endedAt = null;
       wheel.tickStart = current;
       wheel.overlapping = true;
       wheel.resumeUntil = null;
@@ -142,7 +159,7 @@
     const tickStart = wheelPosition(target);
     wheel = {
       point, event, deltaX, deltaY, mode, target, size: wheelSize(target), rect: wheelRect(target),
-      tickStart, before: tickStart, observed: null, until: now + WHEEL_WINDOW_MS,
+      tickStart, endedAt: null, before: tickStart, observed: null, until: now + WHEEL_WINDOW_MS,
       ticks: 1, lastTick: now, overlapping: false, pendingFrames: 0, resumeUntil: null,
     };
   }
@@ -156,12 +173,16 @@
       return;
     }
     const position = wheelPosition(wheel.target);
+    // A repeated notification at the last endpoint is not movement and
+    // must not clear the deadline for a late animation frame.
+    if (!wheel.observed && position.every((offset, axis) => offset === wheel.before[axis])) return;
     if (position.some((offset, axis) => {
       const delta = offset - wheel.before[axis];
       const input = axis === 0 ? wheel.deltaX : wheel.deltaY;
       return delta && Math.sign(delta) !== Math.sign(input);
     })) return;
     wheel.resumeUntil = null;
+    wheel.endedAt = null;
     wheel.observed = position;
     if (wheelTimer === null) wheelTimer = setTimeout(flushWheel, WHEEL_BATCH_MS);
   }
@@ -182,7 +203,12 @@
       // original wheel deadline. A scrollend never renews that deadline.
       const now = performance.now();
       const overlapping = wheel.overlapping;
-      const unmoved = wheelPosition(wheel.target).every((v, i) => v === wheel.tickStart[i]);
+      const position = wheelPosition(wheel.target);
+      if (wheel.endedAt && position.every((v, i) => v === wheel.endedAt[i])) return;
+      const unmoved = position.every((v, i) => v === wheel.tickStart[i]);
+      // Both trusted events come from this document. The callback order
+      // may differ from the compositor's event order on a busy main thread.
+      const priorEnd = overlapping && event.timeStamp > 0 && event.timeStamp < wheel.event.timeStamp;
       onScroll(event);
       flushWheel();
       if (wheel && !wheel.event.defaultPrevented && now < wheel.until && (overlapping || unmoved)) {
@@ -193,7 +219,8 @@
         // the last trusted tick, never from a later scroll callback.
         const adjacent = now + WHEEL_BATCH_MS;
         const resume = wheel.ticks >= 3 ? Math.max(adjacent, wheel.lastTick + BURST_GAP_MS) : adjacent;
-        wheel.resumeUntil = unmoved || wheel.pendingFrames > 0 ? null : resume;
+        wheel.endedAt = position;
+        wheel.resumeUntil = unmoved || priorEnd || wheel.pendingFrames > 0 ? null : resume;
         wheel.ticks = 1;
         wheel.pendingFrames = Math.max(0, wheel.pendingFrames - 1);
         wheel.overlapping = wheel.pendingFrames > 0;
@@ -212,6 +239,7 @@
   }
 
   function stop() {
+    if (stopped) return;
     stopped = true;
     generation = null;
     cancelTimer();
@@ -222,8 +250,10 @@
     document.removeEventListener('scrollend', onScrollEnd, true);
     document.removeEventListener('pointerdown', finishWheel, true);
     document.removeEventListener('keydown', finishWheel, true);
+    port.disconnect();
   }
-  browser.runtime.onMessage.addListener((message) => {
+  port.onDisconnect.addListener(stop);
+  port.onMessage.addListener((message) => {
     if (message.kind === 'arm' && message.document === documentId && !stopped && generation === null) {
       generation = message.generation;
       document.addEventListener('click', click, true);
@@ -234,14 +264,9 @@
       document.addEventListener('scrollend', onScrollEnd, true);
       document.addEventListener('pointerdown', finishWheel, true);
       document.addEventListener('keydown', finishWheel, true);
-      return Promise.resolve({armed: true});
+      send({kind: 'armed', document: documentId, generation});
     } else stop();
   });
-  addEventListener('pagehide', () => {
-    stop();
-    browser.runtime.sendMessage({kind: 'invalidated', document: documentId}).catch(() => {});
-  }, {once: true});
-  browser.runtime.sendMessage({
-    kind: 'ready', document: documentId, width: innerWidth, height: innerHeight,
-  }).catch(stop);
+  addEventListener('pagehide', stop, {once: true});
+  send({kind: 'ready', document: documentId, width: innerWidth, height: innerHeight});
 })();

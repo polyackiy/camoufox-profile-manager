@@ -21,12 +21,32 @@ from camoufox_pm.core.action_sync_tabs import ReviewedTab
 from camoufox_pm.core.models import BrowserSettings, Profile
 from tests.browser.support import offline_launch
 
+
+async def hover_scroll_region(source):
+    # The button acknowledgement can precede compositor hit testing
+    # for the list. Confirm a stable hover in the actual leader document.
+    await source.locator("#scroll-region").hover()
+    await source.wait_for_function(
+        """() => {
+            const region = document.querySelector('#scroll-region');
+            if (document.visibilityState !== 'visible' || !region.querySelector('em:hover')) {
+                delete region.dataset.hoverSince;
+                return false;
+            }
+            region.dataset.hoverSince ??= String(performance.now());
+            return performance.now() - Number(region.dataset.hoverSince) >= 250;
+        }""",
+        timeout=5000,
+    )
+
+
 ADD_SCROLL_REGION = """() => {
     const region = document.createElement('section');
     region.id = 'scroll-region';
     region.style = 'position:fixed;left:380px;top:230px;width:230px;height:130px;' +
       'overflow:auto;scrollbar-width:none';
-    region.innerHTML = Array.from({length: 1000}, (_, i) =>
+    // Keep room for 65 full notches even without intermediate frames.
+    region.innerHTML = Array.from({length: 2000}, (_, i) =>
       `<em style="display:block;height:50px">Ordinary page region · ${i + 1}</em>`).join('');
     region.addEventListener('scroll', () => {region.dataset.movedAt = String(performance.now());});
     document.body.appendChild(region);
@@ -543,28 +563,14 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
 
     async def exercise_actions(source, target):
         await source.bring_to_front()
-        # On cold Mac runners the extension can acknowledge arming
+        # On cold Linux and Mac runners the extension can acknowledge arming
         # while delivery of the first isolated input is still stalled. Give
         # browser startup time to settle before sending any test input.
-        if platform.system() == "Darwin":
+        if platform.system() in ("Darwin", "Linux"):
             await asyncio.sleep(12)
         await source.locator("#go").click()
         await target.wait_for_function("document.body.dataset.clicks === '1'", timeout=8_000)
-        # The button acknowledgement can precede compositor hit testing
-        # for the list. Confirm a stable hover in the actual leader document.
-        await source.locator("#scroll-region").hover()
-        await source.wait_for_function(
-            """() => {
-                const region = document.querySelector('#scroll-region');
-                if (document.visibilityState !== 'visible' || !region.querySelector('em:hover')) {
-                    delete region.dataset.hoverSince;
-                    return false;
-                }
-                region.dataset.hoverSince ??= String(performance.now());
-                return performance.now() - Number(region.dataset.hoverSince) >= 250;
-            }""",
-            timeout=5000,
-        )
+        await hover_scroll_region(source)
         if scenario == "controller-fast":
             # Preserve the unpaced load probe separately from channel lifetime.
             for index in range(180):
@@ -711,7 +717,7 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
             if physical:
                 await confirm_physical_leader(source)
             assert await controller.start(actor, session_hash, session_id, binding=review.binding)
-            await asyncio.wait_for(phase("running"), 10)
+            await asyncio.wait_for(phase("running"), 35 if platform.system() == "Darwin" else 10)
             if physical:
                 position = await exercise_physical_scroll(source, target, status)
             else:
