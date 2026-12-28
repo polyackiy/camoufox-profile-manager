@@ -123,7 +123,10 @@
     if (continuing) {
       wheel.event = event;
       const current = wheelPosition(target);
-      wheel.pendingFrame = current.every((v, i) => v === wheel.tickStart[i]);
+      // More than two notches may arrive before the first frame. Keep
+      // only a bounded count for this unchanged starting position.
+      wheel.pendingFrames = current.every((v, i) => v === wheel.tickStart[i])
+        ? Math.min(7, wheel.pendingFrames + 1) : 0;
       wheel.tickStart = current;
       wheel.overlapping = true;
       wheel.resumeUntil = null;
@@ -137,7 +140,7 @@
     wheel = {
       point, event, deltaX, deltaY, mode, target, size: wheelSize(target), rect: wheelRect(target),
       tickStart, before: tickStart, observed: null, until: now + WHEEL_WINDOW_MS,
-      overlapping: false, pendingFrame: false, resumeUntil: null,
+      overlapping: false, pendingFrames: 0, resumeUntil: null,
     };
   }
 
@@ -180,10 +183,11 @@
       onScroll(event);
       flushWheel();
       if (wheel && !wheel.event.defaultPrevented && now < wheel.until && (overlapping || unmoved)) {
-        wheel.overlapping = false;
-        // Two notches before either frame can yield separate scrollends.
-        wheel.resumeUntil = unmoved || wheel.pendingFrame ? null : now + WHEEL_BATCH_MS;
-        wheel.pendingFrame = false;
+        // Each separate completion consumes at most one queued notch.
+        // Never extend the deadline on a scroll or scrollend.
+        wheel.resumeUntil = unmoved || wheel.pendingFrames > 0 ? null : now + WHEEL_BATCH_MS;
+        wheel.pendingFrames = Math.max(0, wheel.pendingFrames - 1);
+        wheel.overlapping = wheel.pendingFrames > 0;
       } else {
         wheel = null;
       }
