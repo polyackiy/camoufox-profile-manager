@@ -716,7 +716,7 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
             if physical:
                 await confirm_physical_leader(source)
             assert await controller.start(actor, session_hash, session_id, binding=review.binding)
-            await asyncio.wait_for(phase("running"), 10)
+            await asyncio.wait_for(phase("running"), 35 if platform.system() == "Darwin" else 10)
             if physical:
                 position = await exercise_physical_scroll(source, target, status)
             else:

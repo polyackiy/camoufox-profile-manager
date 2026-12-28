@@ -240,6 +240,29 @@ async def test_partial_unix_frame_cannot_stall_manager_or_survive_expiry(tmp_pat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("revoke", [True, False])
+async def test_pending_arm_cannot_outlive_revocation_or_review(tmp_path, monkeypatch, revoke):
+    monkeypatch.setattr(action_capture_channel, "_REVIEW_SECONDS", 2.0)
+    channel = action_capture_channel.CaptureChannel(tmp_path / "profile", EXECUTABLE)
+    async with native_host(channel, tmp_path / "profile") as process:
+        await send(process, scoped_message(channel, "ready"))
+        binding = await channel.await_ready(psutil.Process(process.pid))
+        arming = asyncio.create_task(channel.arm(binding))
+        try:
+            assert await response(process) == {"arm": True}
+            if revoke:
+                channel.stop()
+            with pytest.raises(CaptureRejected):
+                await asyncio.wait_for(arming, 1 if revoke else 5)
+            assert not channel.is_open()
+            with pytest.raises(CaptureRejected):
+                await channel.arm(binding)
+        finally:
+            arming.cancel()
+            await asyncio.gather(arming, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_expiry_revokes_armed_capture_and_unblocks_waiting_reader(tmp_path):
     channel = action_capture_channel.CaptureChannel(
         tmp_path / "profile", EXECUTABLE, session_timeout=1

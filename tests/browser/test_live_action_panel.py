@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 import uvicorn
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from playwright.async_api import async_playwright, expect
 
 from camoufox_pm.api import dependencies
@@ -59,9 +60,18 @@ async def exercise_public_scroll(source, target, panel):
         await asyncio.sleep(0.9)
         position = await source.evaluate("scrollY")
         assert (position - before) * dy > 0
-        await target.wait_for_function(
-            "goal => Math.abs(scrollY - goal) <= 0.5", arg=position, timeout=8000
-        )
+        try:
+            await target.wait_for_function(
+                "goal => Math.abs(scrollY - goal) <= 0.5", arg=position, timeout=8000
+            )
+        except PlaywrightTimeoutError:
+            metrics = "[scrollY, document.scrollingElement.scrollHeight, innerHeight]"
+            pytest.fail(
+                f"Public scroll mismatch (offset, document height, viewport height): "
+                f"leader={await source.evaluate(metrics)} follower={await target.evaluate(metrics)} "
+                f"phase={await panel.get_by_role('status').inner_text(timeout=2000)}",
+                pytrace=False,
+            )
         await expect(panel.get_by_role("status")).to_have_text("Running")
     await expect(panel.get_by_text("Last acknowledged: —")).to_have_count(0)
     await panel.get_by_role("button", name="Stop").click()
@@ -172,11 +182,17 @@ async def run_panel(profile_manager, site, monkeypatch, *, public):
                 panel = ui.get_by_role("region", name="Review synchronized actions")
                 await expect(panel.get_by_role("status")).to_have_text("Paused", timeout=20000)
                 await expect(panel.get_by_role("button", name="Start")).to_be_disabled()
+                await source.bring_to_front()
+                await source.wait_for_function(
+                    "document.visibilityState === 'visible'", timeout=5000
+                )
                 if not public:
                     await source.locator("button").click()
                 await panel.get_by_role("checkbox").check()
                 await panel.get_by_role("button", name="Start").click()
-                await expect(panel.get_by_role("status")).to_have_text("Running", timeout=15000)
+                await expect(panel.get_by_role("status")).to_have_text(
+                    "Running", timeout=35000 if sys.platform == "darwin" else 15000
+                )
                 await source.bring_to_front()
                 # Match the controller gate. On cold Macs the extension can
                 # acknowledge arming before the browser can deliver input.
