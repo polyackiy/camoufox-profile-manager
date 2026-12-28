@@ -324,6 +324,38 @@ def test_offline_reauthenticates_cached_metadata_and_archive(signed_repository, 
         client.download("manager.zip", policy, offline=True, cached_target=verified.path)
 
 
+def test_offline_returns_the_bytes_verified_by_tuf(signed_repository, policy, monkeypatch):
+    from tuf.api.metadata import TargetFile
+
+    client, _, _, _, content = signed_repository
+    cached = client.download("manager.zip", policy).path
+    verify = TargetFile.verify_length_and_hashes
+
+    def change_cache_after_verification(target, data):
+        verify(target, data)
+        cached.write_bytes(b"x" * len(content))
+
+    monkeypatch.setattr(TargetFile, "verify_length_and_hashes", change_cache_after_verification)
+    staged = client.download("manager.zip", policy, offline=True, cached_target=cached)
+    assert cached.read_bytes() != content
+    assert staged.path.read_bytes() == content
+
+
+@pytest.mark.parametrize("change", ["truncated", "oversized", "same-length"])
+def test_offline_invalid_archive_leaves_no_staging_copy(signed_repository, policy, change):
+    client, _, _, _, content = signed_repository
+    cached = client.download("manager.zip", policy).path
+    invalid = {
+        "truncated": content[:-1],
+        "oversized": content + b"x",
+        "same-length": b"x" * len(content),
+    }
+    cached.write_bytes(invalid[change])
+    with pytest.raises(UpdateVerificationError):
+        client.download("manager.zip", policy, offline=True, cached_target=cached)
+    assert list(client.staging_dir.iterdir()) == [cached]
+
+
 def test_stable_manager_can_pin_exact_beta_browser(policy, custom):
     browser_policy = replace(
         policy, component="camoufox", version="156.0b2", browser_version="156.0b2"

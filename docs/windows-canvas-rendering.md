@@ -48,6 +48,23 @@ makes canvas output easier to correlate across sites. Native rendering changes
 are a separate limitation, not a reason to silently regenerate the profile's
 stored screen, GPU, CPU or font identity.
 
+## Reading the native pixel comparison
+
+Each native `launch-N.json` after the first compares the fixed 240 × 60 drawing
+with the preceding launch in `pixelDifference`. Preflight also lists these
+comparisons in order in `summary.json` under `pixelDifferences`. The first
+entry compares launches 1 and 2, even if launches 2 and 3 later converge.
+
+- `changedPixels` counts each changed pixel once across all RGBA channels.
+- `boundingBox` gives inclusive left, top, right and bottom coordinates from
+  the upper-left origin (0, 0). It is null for identical pixels.
+- `maxChannelDelta` gives the largest absolute difference for each of
+  `r`, `g`, `b` and `a`, from 0 to 255.
+
+These statistics use the same in-memory pixel read as the native pixel hash.
+Only aggregates enter the JSON. A zero count can accompany different PNG
+encodings. Complete PNG equality remains the acceptance criterion.
+
 ## Repeat the cold control on physical Windows
 
 The [0.7.3 preparation job](https://github.com/polyackiy/camoufox-profile-manager/actions/runs/51777291084/job/160068280508)

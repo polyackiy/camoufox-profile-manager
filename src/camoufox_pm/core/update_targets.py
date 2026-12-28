@@ -309,20 +309,31 @@ class VerifiedTargetClient:
                     raise UpdateVerificationError("Invalid authenticated channel target") from exc
             manifest = validate_manifest(target.custom, target_path, policy)
             staged = self.staging_dir / f"verified-update-{uuid4().hex}"
-            os.close(create_private_file(staged))
             if offline:
                 if cached_target is None:
                     raise UpdateVerificationError(
                         "Offline update requires an authenticated cached target"
                     )
-                target.verify_length_and_hashes(cached_target.read_bytes())
-                import shutil
-
-                shutil.copyfile(cached_target, staged)
+                # Bound the copy by the signed length, even if the cache grows
+                # during the read. Verify the staged bytes, never reopen the cache.
+                with os.fdopen(create_private_file(staged), "wb") as output:
+                    with cached_target.open("rb") as source:
+                        remaining = target.length
+                        while remaining:
+                            chunk = source.read(min(remaining, 1024 * 1024))
+                            if not chunk:
+                                raise UpdateVerificationError("Cached update is truncated")
+                            output.write(chunk)
+                            remaining -= len(chunk)
+                        if source.read(1):
+                            raise UpdateVerificationError("Cached update exceeds signed length")
             else:
+                os.close(create_private_file(staged))
                 updater.download_target(target, filepath=str(staged))
             protect_path(staged)
             with staged.open("r+b") as downloaded:
+                if offline:
+                    target.verify_length_and_hashes(downloaded)
                 os.fsync(downloaded.fileno())
             return VerifiedTarget(staged, manifest, target.length, dict(target.hashes))
         except Exception as exc:

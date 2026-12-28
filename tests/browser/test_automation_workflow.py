@@ -91,7 +91,7 @@ async def test_workflow_navigation_after_authenticated_launch_readiness(
     launch = manager.browser_sessions.launch
     startup = []
     step_failure = {}
-    target_status = None
+    target_status = []
     original_failure_code = workflows.safe_failure_code
 
     def observe_failure(error):
@@ -99,9 +99,8 @@ async def test_workflow_navigation_after_authenticated_launch_readiness(
         return original_failure_code(error)
 
     def observe_response(response):
-        nonlocal target_status
-        if response.url == target_url:
-            target_status = response.status
+        if response.url == target_url and len(target_status) < 4:
+            target_status.append(response.status)
 
     monkeypatch.setattr(workflows, "safe_failure_code", observe_failure)
 
@@ -161,7 +160,14 @@ async def test_workflow_navigation_after_authenticated_launch_readiness(
             task = engine.tasks[run["id"]]
 
             async def browser_receipt():
-                while not has_path(service.snapshot()[0], path.replace("/proof/", "/receipt/")):
+                receipt = path.replace("/proof/", "/receipt/")
+                while True:
+                    # Page script can signal before goto settles. Only cancel
+                    # the wait step after navigation itself has succeeded.
+                    if has_path(service.snapshot()[0], receipt):
+                        steps = engine.store.run(run["id"])["targets"][0]["steps"]
+                        if steps[1]["state"] == "completed" and steps[2]["state"] == "running":
+                            return
                     if task.done():
                         events, tls_failures = service.snapshot()
                         pytest.fail(
@@ -185,7 +191,7 @@ async def test_workflow_navigation_after_authenticated_launch_readiness(
             engine.cancel(run["id"])
             await asyncio.wait_for(task, 30)
             saved = engine.store.run(run["id"])
-            assert saved["state"] == "cancelled", saved["targets"]
+            assert saved["state"] == "cancelled", workflow_diagnostics(saved)
             assert [step["state"] for step in saved["targets"][0]["steps"]] == [
                 "completed",
                 "completed",

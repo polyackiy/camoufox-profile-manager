@@ -16,7 +16,7 @@ from pathlib import Path
 
 from tests.browser.support import serve_local_sites
 from tests.browser.test_fingerprint_stability import save_canvas_diagnostic
-from tests.browser.test_native_canvas_control import capture_native_canvas
+from tests.browser.test_native_canvas_control import capture_native_canvas, pixel_difference
 
 
 class RendererNotStable(RuntimeError):
@@ -27,6 +27,7 @@ async def prepare_renderer(output_directory: Path) -> list[dict]:
     output_directory.mkdir(parents=True, exist_ok=True)
     records = []
     previous_png = None
+    previous_pixels = None
     cold_transition = False
     with tempfile.TemporaryDirectory(prefix="cpm-ci-native-renderer-") as temporary:
         with serve_local_sites() as sites:
@@ -44,7 +45,7 @@ async def prepare_renderer(output_directory: Path) -> list[dict]:
 
                 # Fresh profile and native browser/driver each time: convergence
                 # must describe the host, not a warmed persistent test profile.
-                record, png = await asyncio.wait_for(
+                record, png, pixels = await asyncio.wait_for(
                     capture_native_canvas(
                         Path(temporary) / f"native-{number}",
                         sites.first,
@@ -52,6 +53,9 @@ async def prepare_renderer(output_directory: Path) -> list[dict]:
                     ),
                     timeout=180,
                 )
+                if previous_pixels is not None:
+                    record["pixelDifference"] = pixel_difference(previous_pixels, pixels)
+                previous_pixels = pixels
                 record["phase"] = f"host-preflight-{number}"
                 try:
                     record["owned_children_remaining"] = (
@@ -81,6 +85,7 @@ async def prepare_renderer(output_directory: Path) -> list[dict]:
                             "converged": converged,
                             "hashes": hashes,
                             "coldTransition": cold_transition,
+                            "pixelDifferences": [entry["pixelDifference"] for entry in records[1:]],
                             "engineVersion": records[-1]["engineVersion"],
                             "maxLaunches": 3,
                             "requiredConsecutiveMatches": 2,
