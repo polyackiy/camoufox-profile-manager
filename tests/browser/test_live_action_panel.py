@@ -229,9 +229,9 @@ async def run_panel(profile_manager, site, monkeypatch, *, public):
                     "Running", timeout=35000 if sys.platform == "darwin" else 15000
                 )
                 await source.bring_to_front()
-                # Match the controller gate. On cold Macs the extension can
+                # Match the controller gate. On cold Linux and Mac hosts the extension can
                 # acknowledge arming before the browser can deliver input.
-                if sys.platform == "darwin":
+                if sys.platform in ("darwin", "linux"):
                     await asyncio.sleep(12)
                 if public:
                     await exercise_public_scroll(source, target, panel, report)

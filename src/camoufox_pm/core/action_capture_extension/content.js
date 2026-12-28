@@ -47,7 +47,11 @@
     return {generation, document: documentId, width: innerWidth, height: innerHeight, x, y};
   }
 
-  const send = (value) => browser.runtime.sendMessage(value).catch(stop);
+  const port = browser.runtime.connect();
+  function send(value) {
+    if (stopped) return;
+    try { port.postMessage(value); } catch { stop(); }
+  }
 
   function cancelTimer() {
     if (wheelTimer !== null) clearTimeout(wheelTimer);
@@ -233,6 +237,7 @@
   }
 
   function stop() {
+    if (stopped) return;
     stopped = true;
     generation = null;
     cancelTimer();
@@ -243,8 +248,10 @@
     document.removeEventListener('scrollend', onScrollEnd, true);
     document.removeEventListener('pointerdown', finishWheel, true);
     document.removeEventListener('keydown', finishWheel, true);
+    port.disconnect();
   }
-  browser.runtime.onMessage.addListener((message) => {
+  port.onDisconnect.addListener(stop);
+  port.onMessage.addListener((message) => {
     if (message.kind === 'arm' && message.document === documentId && !stopped && generation === null) {
       generation = message.generation;
       document.addEventListener('click', click, true);
@@ -255,14 +262,9 @@
       document.addEventListener('scrollend', onScrollEnd, true);
       document.addEventListener('pointerdown', finishWheel, true);
       document.addEventListener('keydown', finishWheel, true);
-      return Promise.resolve({armed: true});
+      send({kind: 'armed', document: documentId, generation});
     } else stop();
   });
-  addEventListener('pagehide', () => {
-    stop();
-    browser.runtime.sendMessage({kind: 'invalidated', document: documentId}).catch(() => {});
-  }, {once: true});
-  browser.runtime.sendMessage({
-    kind: 'ready', document: documentId, width: innerWidth, height: innerHeight,
-  }).catch(stop);
+  addEventListener('pagehide', stop, {once: true});
+  send({kind: 'ready', document: documentId, width: innerWidth, height: innerHeight});
 })();

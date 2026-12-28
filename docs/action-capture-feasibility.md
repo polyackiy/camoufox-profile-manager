@@ -47,7 +47,9 @@ routes that test document locally. It does not depend on third-party websites.
 
 Two disposable local browser profiles open a controlled local page. An
 origin-limited Firefox WebExtension in the leader captures trusted top-frame
-single clicks and bounded wheel input. Its background sends messages through
+single clicks and bounded wheel input. A single extension port carries the
+document handshake and ordered input. Disconnecting or replacing the port
+ends capture without reconnecting or retrying input. The background sends messages through
 Firefox Native Messaging to a separate console host. The probe authenticates a
 launch-scoped key and challenge, then checks the actual native-host ancestry,
 browser executable, profile path and browser process birth time. An extension ID
