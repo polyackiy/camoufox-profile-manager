@@ -29,7 +29,11 @@ This test contacts Python documentation and RFC Editor over HTTPS. It sends
 three rapid wheel bursts with a direction reversal, checks the final positions
 after each burst and confirms that Stop leaves the follower stationary. It
 does not click, submit forms or enter text on the sites. It is excluded from
-offline CI. Public layout or availability changes can affect this check.
+offline CI. Both disposable profiles use the same device preset and viewport.
+Check page zoom, fonts and responsive layout when using existing profiles.
+Different line wrapping can change the total document height even when the
+windows match. A size mismatch stops playback before scrolling that region.
+Public layout or availability changes can affect this check.
 
 ```sh
 CPM_PUBLIC_ACTION_CHECK=1 uv run --no-sync pytest -m browser -q tests/browser/test_live_action_panel.py -k public_document
