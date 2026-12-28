@@ -40,7 +40,11 @@ async def test_preflight_requires_last_two_matches_keeps_every_baseline_and_warn
         calls.append(profile)
         assert url == "http://127.0.0.1:1234/"
         return (
-            {"pngHash": hashes[len(calls) - 1], "engineVersion": "153.0"},
+            {
+                "pngHash": hashes[len(calls) - 1],
+                "engineVersion": "153.0",
+                "windowsHost": {"build": 26100},
+            },
             "data:image/png;base64," + base64.b64encode(drawings[len(calls) - 1].encode()).decode(),
             changed_pixel() if len(calls) == 1 and cold_transition else BLANK,
         )
@@ -60,6 +64,7 @@ async def test_preflight_requires_last_two_matches_keeps_every_baseline_and_warn
     assert summary["coldTransition"] is cold_transition
     assert summary["hashes"] == hashes
     assert summary["maxLaunches"] == 3
+    assert summary["windowsHost"] == {"build": 26100}
     assert [diff["changedPixels"] for diff in summary["pixelDifferences"]] == (
         [1, 0] if cold_transition else [0]
     )
@@ -85,7 +90,7 @@ async def test_nonconvergent_renderer_hard_fails_after_three_and_retains_evidenc
     async def capture(profile, _url, **kwargs):
         calls.append(profile)
         return (
-            {"pngHash": str(len(calls)), "engineVersion": "153.0"},
+            {"pngHash": str(len(calls)), "engineVersion": "153.0", "windowsHost": {"build": 26100}},
             "data:image/png;base64," + base64.b64encode(str(len(calls)).encode()).decode(),
             BLANK,
         )
@@ -165,3 +170,25 @@ async def test_strict_native_control_exports_diff_and_fails_on_exact_png_change(
     restart = json.loads((tmp_path / "launch-2.json").read_text())
     assert restart["pngHash"] == "collision"
     assert restart["pixelDifference"] == native.pixel_difference(BLANK, changed_pixel())
+
+
+def test_windows_host_metadata_excludes_machine_details(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        native, "sys", SimpleNamespace(getwindowsversion=lambda: SimpleNamespace(build=26100))
+    )
+    monkeypatch.setenv("ImageOS", "win25")
+    monkeypatch.setenv("ImageVersion", "20261213.340.1")
+    assert native.windows_renderer_host() == {
+        "build": 26100,
+        "imageOS": "win25",
+        "imageVersion": "20261213.340.1",
+    }
+    monkeypatch.setenv("ImageOS", "win25/private-host")
+    monkeypatch.setenv("ImageVersion", "20261213.340.1\nprivate")
+    assert native.windows_renderer_host() == {
+        "build": 26100,
+        "imageOS": None,
+        "imageVersion": None,
+    }
