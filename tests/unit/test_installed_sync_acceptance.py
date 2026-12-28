@@ -990,3 +990,40 @@ def test_installed_sync_checks_the_paired_build_without_reporting_paths(changed,
             "manager_version": __version__,
             "browser_version": "159.0-beta.44",
         }
+
+
+def test_external_background_task_must_finish_before_mutation(monkeypatch):
+    task = {
+        "result": "ambiguous",
+        "engine": "system_browser",
+        "background_task": True,
+        "ancestry": "outside_current_ancestry",
+    }
+    samples = [[task, task], [task], [{"result": "not_observed"}]]
+
+    def observe(report, **kwargs):
+        report["browser_process_checks"] = samples.pop(0)
+
+    monkeypatch.setattr(harness, "record_ambiguous_browser_checks", observe)
+    monkeypatch.setattr(harness.time, "sleep", lambda delay: None)
+    harness.wait_for_external_firefox("native")
+    assert not samples
+
+
+def test_persistent_background_task_times_out_before_click(monkeypatch):
+    def observe(report, **kwargs):
+        report["browser_process_checks"] = [
+            {
+                "result": "ambiguous",
+                "engine": "system_browser",
+                "background_task": True,
+                "ancestry": "outside_current_ancestry",
+            }
+        ]
+
+    clock = iter([0, 1, 100])
+    monkeypatch.setattr(harness, "record_ambiguous_browser_checks", observe)
+    monkeypatch.setattr(harness.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(harness.time, "sleep", lambda delay: None)
+    with pytest.raises(RuntimeError, match="timed out"):
+        harness.wait_for_external_firefox("native")

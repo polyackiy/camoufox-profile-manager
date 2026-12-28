@@ -472,6 +472,25 @@ def wait_for(check, seconds=90):
     raise RuntimeError("Installed acceptance condition timed out")
 
 
+def wait_for_external_firefox(native_control):
+    """Wait for the hosted Windows image's unrelated Firefox task, before any click."""
+
+    def idle():
+        sample = {}
+        record_ambiguous_browser_checks(sample, native_control=native_control)
+        return not any(
+            row.get("result") == "ambiguous"
+            and row.get("engine") == "system_browser"
+            and row.get("background_task") is True
+            and row.get("ancestry") == "outside_current_ancestry"
+            for row in sample["browser_process_checks"]
+        )
+
+    if not idle():
+        print("Installed acceptance: waiting for system Firefox background task", flush=True)
+        wait_for(idle, seconds=30)
+
+
 def cleanup_native_slots(work):
     """Delete only UUID slots recorded by these disposable installations."""
     from camoufox_pm.sync.control import ControlStore
@@ -769,6 +788,8 @@ class Device:
 
     @contextlib.contextmanager
     def checked_profile_operation(self):
+        if sys.platform == "win32" and getattr(self, "native_control", None):
+            wait_for_external_firefox(self.native_control)
         with self.page.expect_response(
             lambda response: (
                 response.request.method == "POST" and "/api/v1/sync/profiles/" in response.url
@@ -1043,6 +1064,8 @@ def exercise(owner, recipient, relay_url, registration, site, report):
     expect(dialog.get_by_text("Sync status needs verification", exact=True)).to_be_visible()
     recipient.assert_password_cleared(dialog)
     recipient.unlock(dialog)
+    if sys.platform == "win32" and recipient.native_control:
+        wait_for_external_firefox(recipient.native_control)
     dialog.get_by_role("button", name="Get latest profile", exact=True).click()
     expect(dialog.get_by_text("Ready on this device", exact=True)).to_be_visible()
     imported = recipient.call("/sync/profiles")["profiles"][0]["local_id"]
