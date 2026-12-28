@@ -14,7 +14,11 @@ from camoufox_pm.api import dependencies
 from camoufox_pm.core import action_sync_service, auth
 from camoufox_pm.core.scheduler import TaskScheduler
 from tests.browser.support import offline_launch
-from tests.browser.test_action_capture import ADD_SCROLL_REGION, SCROLL_REGION_POSITION
+from tests.browser.test_action_capture import (
+    ADD_SCROLL_REGION,
+    SCROLL_REGION_POSITION,
+    hover_scroll_region,
+)
 
 
 @pytest.mark.browser
@@ -45,7 +49,6 @@ async def test_public_document_scroll(profile_manager, site, monkeypatch, reques
 
 
 async def exercise_public_scroll(source, target, panel):
-    await source.bring_to_front()
     await source.mouse.move(440, 430)
     await asyncio.sleep(0.4)
     for dy in (9, -9, 9):
@@ -169,26 +172,25 @@ async def run_panel(profile_manager, site, monkeypatch, *, public):
                 panel = ui.get_by_role("region", name="Review synchronized actions")
                 await expect(panel.get_by_role("status")).to_have_text("Paused", timeout=20000)
                 await expect(panel.get_by_role("button", name="Start")).to_be_disabled()
-                # Give cold macOS extension startup the same interval as
-                # the native gate before any input is sent.
-                if sys.platform == "darwin":
-                    await asyncio.sleep(12)
                 if not public:
                     await source.locator("button").click()
                 await panel.get_by_role("checkbox").check()
                 await panel.get_by_role("button", name="Start").click()
                 await expect(panel.get_by_role("status")).to_have_text("Running", timeout=15000)
+                await source.bring_to_front()
+                # Match the controller gate. On cold Macs the extension can
+                # acknowledge arming before the browser can deliver input.
+                if sys.platform == "darwin":
+                    await asyncio.sleep(12)
                 if public:
                     await exercise_public_scroll(source, target, panel)
                     await browser.close()
                     return
                 clicks = target.locator("body")
                 await expect(clicks).to_have_attribute("data-clicks", "0")
-                await source.bring_to_front()
                 await source.locator("button").click()
                 await expect(clicks).to_have_attribute("data-clicks", "1", timeout=8000)
-                await source.locator("#scroll-region").hover()
-                await asyncio.sleep(0.3)
+                await hover_scroll_region(source)
                 for _ in range(24):
                     await source.mouse.wheel(0, 9)
                     await asyncio.sleep(0.06)

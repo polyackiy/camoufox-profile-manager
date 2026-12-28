@@ -21,6 +21,25 @@ from camoufox_pm.core.action_sync_tabs import ReviewedTab
 from camoufox_pm.core.models import BrowserSettings, Profile
 from tests.browser.support import offline_launch
 
+
+async def hover_scroll_region(source):
+    # The button acknowledgement can precede compositor hit testing
+    # for the list. Confirm a stable hover in the actual leader document.
+    await source.locator("#scroll-region").hover()
+    await source.wait_for_function(
+        """() => {
+            const region = document.querySelector('#scroll-region');
+            if (document.visibilityState !== 'visible' || !region.querySelector('em:hover')) {
+                delete region.dataset.hoverSince;
+                return false;
+            }
+            region.dataset.hoverSince ??= String(performance.now());
+            return performance.now() - Number(region.dataset.hoverSince) >= 250;
+        }""",
+        timeout=5000,
+    )
+
+
 ADD_SCROLL_REGION = """() => {
     const region = document.createElement('section');
     region.id = 'scroll-region';
@@ -550,21 +569,7 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
             await asyncio.sleep(12)
         await source.locator("#go").click()
         await target.wait_for_function("document.body.dataset.clicks === '1'", timeout=8_000)
-        # The button acknowledgement can precede compositor hit testing
-        # for the list. Confirm a stable hover in the actual leader document.
-        await source.locator("#scroll-region").hover()
-        await source.wait_for_function(
-            """() => {
-                const region = document.querySelector('#scroll-region');
-                if (document.visibilityState !== 'visible' || !region.querySelector('em:hover')) {
-                    delete region.dataset.hoverSince;
-                    return false;
-                }
-                region.dataset.hoverSince ??= String(performance.now());
-                return performance.now() - Number(region.dataset.hoverSince) >= 250;
-            }""",
-            timeout=5000,
-        )
+        await hover_scroll_region(source)
         if scenario == "controller-fast":
             # Preserve the unpaced load probe separately from channel lifetime.
             for index in range(180):

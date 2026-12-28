@@ -125,9 +125,11 @@ async def test_wheel_preflight_that_outlives_the_deadline_cannot_dispatch():
         await release.wait()
         return send
 
-    manager, run, _, leader, _ = prepare(preflight, timeout=0.1, use_preflight=True)
+    manager, run, _, leader, _ = prepare(preflight, use_preflight=True)
     try:
         assert await run.start()
+        # Only dispatch is under test. Keep admission on the normal fixture budget.
+        run._timeout = 0.1
         value = scroll_event()
         assert run.submit(value, signed(value))
         await asyncio.wait_for(entered.wait(), 1)
@@ -182,9 +184,11 @@ async def test_timeout_and_overflow_retain_reservation_until_dispatch_returns(ov
         entered.set()
         await release.wait()
 
-    manager, run, _, leader, (follower,) = prepare(dispatch, timeout=0.05, capacity=1)
+    manager, run, _, leader, (follower,) = prepare(dispatch, capacity=1)
     try:
         assert await run.start()
+        # Only dispatch is under test. Keep admission on the normal fixture budget.
+        run._timeout = 0.05
         assert submit(run, 1)
         await asyncio.wait_for(entered.wait(), 1)
         assert submit(run, 2)
