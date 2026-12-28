@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import math
 import os
+import re
 import secrets
 import shlex
 import sys
@@ -23,7 +24,7 @@ from .action_capture_launch import native_registration, prepare_capture_addon
 from .action_sync import ActionRun
 from .action_sync_authority import ActionSyncAuthority
 from .action_sync_tabs import ReviewedTab
-from .browser_session import BrowserSession, _drain_cleanup
+from .browser_session import BrowserSession, _drain_cleanup, supports_isolated_actions
 from .maintenance import MaintenanceGate
 from .profile_operations import profile_data_path
 from .sync_admission import profile_admission
@@ -48,27 +49,56 @@ class ActionSyncUnavailable(RuntimeError):
         super().__init__(message)
 
 
+_LOOPBACK = ("localhost", "127.0.0.1")
+_DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
+
 def _reviewed_origin(origin: str) -> str:
+    """Require the browser's canonical serialization and an exact extension match."""
+    if type(origin) is not str or len(origin) > 128:
+        raise ActionSyncUnavailable()
     try:
         parsed = urlsplit(origin)
-        host = parsed.hostname
+        host = parsed.hostname or ""
         port = parsed.port
+        if host in _LOOPBACK and parsed.scheme in ("http", "https"):
+            default = 443 if parsed.scheme == "https" else 80
+            suffix = "" if port is None or port == default else f":{port}"
+            if port != 0 and origin == f"{parsed.scheme}://{host}{suffix}":
+                return origin
+        labels = host.split(".")
         if (
-            parsed.scheme in ("http", "https")
-            # Restrict the synthetic playback adapter to controlled fixtures.
-            and host in ("localhost", "127.0.0.1")
+            origin == f"https://{host}"
+            and len(labels) >= 2
+            and all(_DNS_LABEL.fullmatch(label) for label in labels)
+            and re.fullmatch("[a-z]{2,63}", labels[-1])
+            and labels[-1]
+            not in {"test", "example", "invalid", "localhost", "local", "internal", "onion"}
         ):
-            port_suffix = (
-                ""
-                if port is None or (parsed.scheme, port) in {("http", 80), ("https", 443)}
-                else f":{port}"
-            )
-            canonical = f"{parsed.scheme}://{host}{port_suffix}"
-            if origin == canonical:
-                return canonical
+            return origin
     except ValueError:
         pass
     raise ActionSyncUnavailable()
+
+
+def _same_document_urls(
+    leader: BrowserSession,
+    followers: tuple[tuple[BrowserSession, Page], ...],
+    origin: str,
+    url: str,
+) -> bool:
+    """Compare privately. Paths, queries and fragments must never enter status or capture."""
+    if not url.startswith(origin + "/") or len(leader.context.pages) != 1:
+        return False
+    source = leader.context.pages[0]
+    return (
+        not source.is_closed()
+        and source.url == url
+        and all(
+            session.context.pages == [page] and not page.is_closed() and page.url == url
+            for session, page in followers
+        )
+    )
 
 
 def _console_host(root: Path) -> tuple[Path, Path]:
@@ -129,6 +159,8 @@ class CaptureLaunch:
         if "DEBUGP" in os.environ or "pw:" in debug or "*" in debug:
             raise ActionSyncUnavailable()
         if not await self._authority.is_authenticated() or self._maintenance.blocked:
+            raise ActionSyncUnavailable()
+        if not supports_isolated_actions(normal):
             raise ActionSyncUnavailable()
         public = {
             **normal,
@@ -204,6 +236,28 @@ class PreparedActionLeader:
         async with AsyncExitStack() as preparation:
             for profile_id in sorted(session.profile_id for session in sessions[1:]):
                 await preparation.enter_async_context(profile_admission(self._manager, profile_id))
+            public_site = urlsplit(confirmed.origin).hostname not in _LOOPBACK
+            expected_url = followers[0][1].url if public_site else ""
+            processes: list[psutil.Process] = []
+            if public_site:
+                from .browser_install import managed_executable
+
+                executable = managed_executable()
+                if executable is None or not _same_document_urls(
+                    self.leader, followers, confirmed.origin, expected_url
+                ):
+                    raise ActionSyncUnavailable()
+                for session, _ in followers:
+                    profile = await self._manager.get_profile(session.profile_id)
+                    if profile is None:
+                        raise ActionSyncUnavailable()
+                    process = session.reviewed_browser(
+                        executable, profile_data_path(self._manager, profile)
+                    )
+                    if process is None:
+                        raise ActionSyncUnavailable()
+                    processes.append(process)
+
             reviewed = []
             for session, page in followers:
                 tab = await ReviewedTab.review(
@@ -222,6 +276,15 @@ class PreparedActionLeader:
                     and not self._maintenance.blocked
                     and self._channel.is_open()
                     and all(tab.is_current() for tab in reviewed)
+                    and (
+                        not public_site
+                        or (
+                            _same_document_urls(
+                                self.leader, followers, confirmed.origin, expected_url
+                            )
+                            and all(process.is_running() for process in processes)
+                        )
+                    )
                 )
 
             if not await authorize(sessions):
