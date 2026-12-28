@@ -355,8 +355,19 @@ def test_keychain_command_timeout_never_exposes_password(monkeypatch):
     assert error.value.__suppress_context__
 
 
+@pytest.fixture
+def owned_tree(monkeypatch):
+    manager = SimpleNamespace(pid=51234, poll=lambda: None)
+    browser = SimpleNamespace(name=lambda: "camoufox.exe", is_running=lambda: True)
+    driver = SimpleNamespace(parents=lambda: [manager], children=lambda *, recursive: [browser])
+    processes = {manager.pid: manager, 4242: driver}
+    monkeypatch.setattr(harness.psutil, "Process", processes.__getitem__)
+    return manager, driver, browser
+
+
 @pytest.mark.parametrize("busy", [False, True])
-def test_sync_observation_finishes_backup_before_one_shot_launch(monkeypatch, busy):
+def test_sync_observation_finishes_backup_before_one_shot_launch(monkeypatch, busy, owned_tree):
+    manager, _, browser = owned_tree
     calls = []
 
     def call(path, body):
@@ -367,6 +378,7 @@ def test_sync_observation_finishes_backup_before_one_shot_launch(monkeypatch, bu
             if busy:
                 raise harness.InstalledAPIError(409, "profile_busy")
             return {"process_id": 4242}
+        browser.is_running = lambda: False
         return {}
 
     monkeypatch.setattr(harness, "wait_for", lambda check, **kwargs: check())
@@ -374,7 +386,7 @@ def test_sync_observation_finishes_backup_before_one_shot_launch(monkeypatch, bu
         harness.Probe, "reports", {"first": {"httpOnly": True, "authenticated": True}}
     )
     report = {}
-    device = SimpleNamespace(call=call)
+    device = SimpleNamespace(call=call, process=manager)
     if busy:
         with pytest.raises(harness.InstalledAPIError):
             harness.observe(device, "target", "http://local", "first", report)
@@ -384,6 +396,81 @@ def test_sync_observation_finishes_backup_before_one_shot_launch(monkeypatch, bu
     assert calls.count("/profiles/target/launch") == 1
     assert report["backup_checks"]["first"]["backup_preparation"]["prepared"] is True
     assert ("/browsers/close-all" in calls) is (not busy)
+
+
+@pytest.mark.parametrize("outcome", ["reused", "running", "denied", "refused", "zombie"])
+def test_owned_browser_exit_survives_lost_ancestry(monkeypatch, owned_tree, outcome):
+    manager, driver, browser = owned_tree
+    calls = []
+
+    def status():
+        if outcome == "denied":
+            raise PermissionError("private command /secret 51234")
+        return harness.psutil.STATUS_ZOMBIE if outcome == "zombie" else "running"
+
+    def call(path, body):
+        calls.append(path)
+        if path.endswith("/launch"):
+            return {"process_id": 4242}
+        # Only the pre-close handles can distinguish a surviving orphan
+        # from a recycled identity. No re-discovery or numeric PID probe.
+        driver.children = lambda **kwargs: []
+        browser.is_running = lambda: outcome != "reused"
+        browser.status = status
+        if outcome == "refused":
+            raise harness.InstalledAPIError(409)
+        return {}
+
+    monkeypatch.setattr(harness, "prepare_profile_backup", lambda *args: None)
+    monkeypatch.setattr(
+        harness.Probe, "reports", {"first": {"httpOnly": True, "authenticated": True}}
+    )
+    report = {}
+    device = SimpleNamespace(call=call, process=manager)
+    if outcome == "refused":
+        with pytest.raises(harness.InstalledAPIError):
+            harness.observe(device, "target", "http://local", "first", report)
+    elif outcome in {"running", "denied"}:
+        with pytest.raises(RuntimeError, match="Owned browser exit"):
+            harness.observe(device, "target", "http://local", "first", report)
+    else:
+        harness.observe(device, "target", "http://local", "first", report)
+    assert calls == ["/profiles/target/launch", "/browsers/close-all"]
+    running = outcome in {"running", "refused"}
+    assert report["owned_process_checks"]["first"] == {
+        "snapshot": "observed",
+        "descendants": 1,
+        "browsers": 1,
+        "after_close": "running" if running else "unverified" if outcome == "denied" else "exited",
+        "running": int(running),
+        "zombies": int(outcome == "zombie"),
+        "unavailable": int(outcome == "denied"),
+    }
+
+
+@pytest.mark.parametrize(
+    "reason", ["ownership_unconfirmed", "limit_exceeded", "inspection_unavailable", "no_browser"]
+)
+def test_owned_snapshot_cannot_certify_missing_or_unknown_browser(owned_tree, reason):
+    manager, driver, browser = owned_tree
+    if reason == "ownership_unconfirmed":
+        driver.parents = lambda: []
+    elif reason == "limit_exceeded":
+        driver.children = lambda **kwargs: [browser] * (harness._MAX_DESCENDANTS + 1)
+    elif reason == "inspection_unavailable":
+
+        def denied():
+            raise PermissionError("private path /secret 51234")
+
+        driver.parents = denied
+    else:
+        driver.children = lambda **kwargs: []
+    evidence = {}
+    children = harness.pin_owned_descendants(manager, 4242, evidence)
+    harness.check_owned_exit(children, evidence)
+    assert evidence["snapshot"] == reason
+    assert evidence["after_close"] == "unverified"
+    assert "secret" not in repr(evidence) and "51234" not in repr(evidence)
 
 
 @pytest.mark.parametrize("status,category", [(409, "profile_busy"), (404, "unclassified")])
