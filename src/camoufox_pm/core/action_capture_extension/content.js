@@ -18,11 +18,24 @@
     node.isContentEditable || (node instanceof HTMLLabelElement && node.control)
   );
 
-  function hasSensitiveAncestor(hit) {
+  function reviewWheelHit(hit, target) {
+    if (!(hit instanceof HTMLElement)) return false;
+    const external = location.protocol === 'https:' &&
+      !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+    // The isolated extension can inspect even a closed shadow root. For
+    // ordinary HTTPS pages, the privileged follower may move the document
+    // directly without delivering input to this generic element.
+    const documentScroll = external && target && target === document.scrollingElement;
+    if (!documentScroll && !wheelHitCanBeReviewed(hit)) return false;
     for (let node = hit; node; node = node.parentElement) {
-      if (sensitive(node)) return true;
+      if (sensitive(node)) return false;
+      if (!external) continue;
+      if (node.localName.includes('-') || node.assignedSlot || node.matches(
+          'label,:disabled,a[download],area[download],[role~="textbox"],[role~="searchbox"],' +
+          '[role~="combobox"],[role~="spinbutton"],[role~="listbox"],[role~="slider"]'
+      ) || (node instanceof HTMLButtonElement && node.form && node.type !== 'button')) return false;
     }
-    return false;
+    return true;
   }
 
   function capturePoint(event, path) {
@@ -51,15 +64,11 @@
     }
     const {deltaX, deltaY, mode, size, rect, before, observed, target, point} = wheel;
     const hit = document.elementFromPoint(point.x, point.y);
-    const valid = wheelHitCanBeReviewed(hit) &&
+    const valid = reviewWheelHit(hit, target) &&
       wheelRegion(hit, deltaX, deltaY) === target &&
       wheelSize(target).every((dimension, axis) => dimension === size[axis]) &&
       wheelRect(target).every((dimension, axis) => dimension === rect[axis]);
     if (!valid) {
-      wheel = null;
-      return;
-    }
-    if (hasSensitiveAncestor(hit)) {
       wheel = null;
       return;
     }
@@ -96,8 +105,9 @@
         Math.abs(deltaX) > limit || Math.abs(deltaY) > limit ||
         (!deltaX && !deltaY)) return;
     const hit = document.elementFromPoint(point.x, point.y);
-    const eligibleHit = wheelHitCanBeReviewed(hit) && !hasSensitiveAncestor(hit);
-    const target = eligibleHit ? wheelRegion(hit, deltaX, deltaY) : null;
+    const region = wheelRegion(hit, deltaX, deltaY);
+    const eligibleHit = reviewWheelHit(hit, region || wheel?.target);
+    const target = eligibleHit ? region : null;
     // Gecko can keep a wheel transaction's old child after the list moves or
     // the wheel reverses. Independently resolve both hits to the same scroller.
     const eventHit = path.find(node => node instanceof HTMLElement);
@@ -124,6 +134,7 @@
     if (continuing) {
       wheel.ticks = now - wheel.lastTick <= BURST_GAP_MS ? Math.min(3, wheel.ticks + 1) : 1;
       wheel.lastTick = now;
+      wheel.endedAt = null;
       wheel.event = event;
       const current = wheelPosition(target);
       // More than two notches may arrive before the first frame. Keep
@@ -142,7 +153,7 @@
     const tickStart = wheelPosition(target);
     wheel = {
       point, event, deltaX, deltaY, mode, target, size: wheelSize(target), rect: wheelRect(target),
-      tickStart, before: tickStart, observed: null, until: now + WHEEL_WINDOW_MS,
+      tickStart, endedAt: null, before: tickStart, observed: null, until: now + WHEEL_WINDOW_MS,
       ticks: 1, lastTick: now, overlapping: false, pendingFrames: 0, resumeUntil: null,
     };
   }
@@ -156,12 +167,16 @@
       return;
     }
     const position = wheelPosition(wheel.target);
+    // A repeated notification at the last endpoint is not movement and
+    // must not clear the deadline for a late animation frame.
+    if (!wheel.observed && position.every((offset, axis) => offset === wheel.before[axis])) return;
     if (position.some((offset, axis) => {
       const delta = offset - wheel.before[axis];
       const input = axis === 0 ? wheel.deltaX : wheel.deltaY;
       return delta && Math.sign(delta) !== Math.sign(input);
     })) return;
     wheel.resumeUntil = null;
+    wheel.endedAt = null;
     wheel.observed = position;
     if (wheelTimer === null) wheelTimer = setTimeout(flushWheel, WHEEL_BATCH_MS);
   }
@@ -182,7 +197,12 @@
       // original wheel deadline. A scrollend never renews that deadline.
       const now = performance.now();
       const overlapping = wheel.overlapping;
-      const unmoved = wheelPosition(wheel.target).every((v, i) => v === wheel.tickStart[i]);
+      const position = wheelPosition(wheel.target);
+      if (wheel.endedAt && position.every((v, i) => v === wheel.endedAt[i])) return;
+      const unmoved = position.every((v, i) => v === wheel.tickStart[i]);
+      // Both trusted events come from this document. The callback order
+      // may differ from the compositor's event order on a busy main thread.
+      const priorEnd = overlapping && event.timeStamp > 0 && event.timeStamp < wheel.event.timeStamp;
       onScroll(event);
       flushWheel();
       if (wheel && !wheel.event.defaultPrevented && now < wheel.until && (overlapping || unmoved)) {
@@ -193,7 +213,8 @@
         // the last trusted tick, never from a later scroll callback.
         const adjacent = now + WHEEL_BATCH_MS;
         const resume = wheel.ticks >= 3 ? Math.max(adjacent, wheel.lastTick + BURST_GAP_MS) : adjacent;
-        wheel.resumeUntil = unmoved || wheel.pendingFrames > 0 ? null : resume;
+        wheel.endedAt = position;
+        wheel.resumeUntil = unmoved || priorEnd || wheel.pendingFrames > 0 ? null : resume;
         wheel.ticks = 1;
         wheel.pendingFrames = Math.max(0, wheel.pendingFrames - 1);
         wheel.overlapping = wheel.pendingFrames > 0;
