@@ -55,7 +55,11 @@ async def test_live_panel(profile_manager, local_sites, monkeypatch):
                 await asyncio.sleep(0.1)
         context = manager.browser_sessions.active_sessions[profile_id].context
         page = next(iter(context.pages), None) or await context.new_page()
-        await page.goto(local_sites.first)
+        # On cold Intel runners the headed browser can still be starting
+        # when its first tab appears. Wait for this document before installing
+        # the fixture. The review and all input checks keep their own deadlines.
+        response = await page.goto(local_sites.first, wait_until="domcontentloaded", timeout=90_000)
+        assert response is not None and response.ok
         await page.evaluate("""() => {
             document.body.innerHTML = '<button style="width:100px;height:60px">Click</button>';
             document.body.dataset.clicks = '0';
