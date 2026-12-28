@@ -99,7 +99,9 @@ function ActionDialog({ profiles, running, onClose }: Props & { onClose: () => v
           </>}
         </>)}
       {ended && <p role="status">
-        {status.phase === 'failed' || (status.reason && !['requested', 'paused'].includes(status.reason))
+        {status.reason === 'viewport_mismatch'
+          ? t('Page sizes differ. Close the leader, match the window sizes and zoom, then prepare again.')
+          : status.phase === 'failed' || (status.reason && !['requested', 'paused'].includes(status.reason))
           ? check : t('Close the leader manually before a new review.')}
       </p>}
     </div>

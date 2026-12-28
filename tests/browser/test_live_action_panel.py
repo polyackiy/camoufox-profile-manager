@@ -37,6 +37,9 @@ async def test_live_panel(profile_manager, local_sites, monkeypatch):
 
     async def offline(*args, overrides=None, **kwargs):
         options = offline_launch({"geoip": True, **(overrides or {})})
+        # Configure equal content viewports on the two disposable profiles.
+        # Identical outer window settings alone do not guarantee this.
+        options["viewport"] = {"width": 900, "height": 700}
         options["humanize"] = False
         return await launch(*args, overrides=options, **kwargs)
 
@@ -103,6 +106,8 @@ async def test_live_panel(profile_manager, local_sites, monkeypatch):
                 response = await preparing.value
                 assert response.ok, response.status
                 source = await open_site(leader.id)
+                for page in (source, target):
+                    assert await page.evaluate("[innerWidth, innerHeight]") == [900, 700]
                 panel = ui.get_by_role("region", name="Review synchronized actions")
                 await expect(panel.get_by_role("status")).to_have_text("Paused", timeout=20000)
                 await expect(panel.get_by_role("button", name="Start")).to_be_disabled()

@@ -1270,5 +1270,6 @@
   "Prepare": "准备",
   "Cannot confirm session status. Stop interacting with the tabs and check each one.": "无法确认会话状态。请停止操作并检查每个标签页。",
   "Manually open the same test page in the existing leader tab. Match the window sizes.": "请在主控配置的现有标签页中手动打开相同的测试页面。确保窗口大小一致。",
-  "Close the leader manually before a new review.": "重新核对前请手动关闭主控配置。"
+  "Close the leader manually before a new review.": "重新核对前请手动关闭主控配置。",
+  "Page sizes differ. Close the leader, match the window sizes and zoom, then prepare again.": "页面尺寸不一致。请关闭主控配置，统一窗口大小和缩放比例，然后重新准备。"
 }

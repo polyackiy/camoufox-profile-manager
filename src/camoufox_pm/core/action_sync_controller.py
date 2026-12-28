@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from .action_sync_authority import ActionSyncAuthority
 from .action_sync_service import ActionSyncUnavailable, _reviewed_origin
+from .action_sync_tabs import ViewportMismatch
 from .browser_session import _drain_cleanup
 
 if TYPE_CHECKING:
@@ -96,10 +97,12 @@ class _Attempt:
             self.followers = self.run.followers
             self.reason = self.reason or self.run.reason
             self.run = None
-        failed = not task.cancelled() and task.exception() is not None
-        self.phase = "failed" if failed else "stopped"
-        if failed:
-            self.reason = self.reason or "unavailable"
+        error = None if task.cancelled() else task.exception()
+        self.phase = "failed" if error is not None else "stopped"
+        if error is not None:
+            self.reason = self.reason or (
+                "viewport_mismatch" if isinstance(error, ViewportMismatch) else "unavailable"
+            )
 
 
 class ActionController:

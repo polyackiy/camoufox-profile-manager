@@ -224,3 +224,16 @@ async def test_dialog_invalidates_review_before_it_is_dismissed(tab):
         dialog.dismiss.assert_awaited_once()
     finally:
         await reviewed.close()
+
+
+@pytest.mark.parametrize("configured", [True, False])
+async def test_mismatched_review_reports_viewport_without_resizing(tab, configured):
+    from camoufox_pm.core.action_sync_tabs import ViewportMismatch
+
+    _, page = tab
+    page.viewport_size = {"width": WIDTH, "height": HEIGHT + 1} if configured else None
+    page.document.evaluate.return_value = "viewport_mismatch"
+    with pytest.raises(ViewportMismatch):
+        await review(tab)
+    assert not any(page.listeners.values())
+    assert page.viewport_size == ({"width": WIDTH, "height": HEIGHT + 1} if configured else None)

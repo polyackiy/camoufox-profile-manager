@@ -1405,5 +1405,6 @@
   "Prepare": "Подготовить",
   "Cannot confirm session status. Stop interacting with the tabs and check each one.": "Не удалось подтвердить состояние сеанса. Прекратите действия во вкладках и проверьте каждую из них.",
   "Manually open the same test page in the existing leader tab. Match the window sizes.": "В текущей вкладке ведущего профиля вручную откройте ту же тестовую страницу. Убедитесь, что размеры окон совпадают.",
-  "Close the leader manually before a new review.": "Перед повторной проверкой вручную закройте ведущий профиль."
+  "Close the leader manually before a new review.": "Перед повторной проверкой вручную закройте ведущий профиль.",
+  "Page sizes differ. Close the leader, match the window sizes and zoom, then prepare again.": "Размеры страниц не совпадают. Закройте ведущий профиль, выровняйте размеры окон и масштаб, затем повторите подготовку."
 }

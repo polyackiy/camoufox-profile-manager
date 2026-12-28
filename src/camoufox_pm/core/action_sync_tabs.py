@@ -55,6 +55,11 @@ _REVIEWED_HIT = """
 
 _CLICK = (
     "(root, {url, origin, width, height, point, dispatch}) => {"
+    + """
+    if (point === null && (innerWidth !== width || innerHeight !== height)) {
+        return 'viewport_mismatch';
+    }
+"""
     + _REVIEWED_DOCUMENT
     + """
     if (point === null) return true;
@@ -118,6 +123,10 @@ class ReviewedTabRejected(RuntimeError):
         super().__init__("Reviewed tab is no longer eligible for action playback")
 
 
+class ViewportMismatch(ReviewedTabRejected):
+    """The selected follower has different content dimensions."""
+
+
 class ReviewedTab:
     """One manager-selected Page and document. Close after the owning run drains."""
 
@@ -151,6 +160,11 @@ class ReviewedTab:
             or height <= 0
         ):
             raise ReviewedTabRejected()
+        if page.viewport_size is not None and page.viewport_size != {
+            "width": width,
+            "height": height,
+        }:
+            raise ViewportMismatch()
         reviewed = cls(session, page, origin, width, height)
         if not reviewed._url.startswith(("http://", "https://")) or not reviewed.is_current():
             raise ReviewedTabRejected()
@@ -235,6 +249,9 @@ class ReviewedTab:
         except Error:
             self._invalidate()
             raise ReviewedTabRejected() from None
+        if point is None and accepted == "viewport_mismatch":
+            self._invalidate()
+            raise ViewportMismatch()
         if accepted is not True or (not dispatch and not self.is_current()):
             self._invalidate()
             raise ReviewedTabRejected()
