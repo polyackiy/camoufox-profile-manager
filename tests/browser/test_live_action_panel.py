@@ -245,6 +245,9 @@ async def run_panel(profile_manager, site, monkeypatch, *, public):
                 for _ in range(24):
                     await source.mouse.wheel(0, 9)
                     await asyncio.sleep(0.06)
+                # A queued final tick can start after a quiet compositor frame.
+                # Sample the leader only after the input burst has drained.
+                await asyncio.sleep(0.9)
                 await source.wait_for_function(SCROLL_REGION_SETTLED, timeout=8000)
                 position = await source.evaluate(SCROLL_REGION_POSITION)
                 assert position > 0
@@ -261,6 +264,9 @@ async def run_panel(profile_manager, site, monkeypatch, *, public):
                         f"follower={await target.evaluate(SCROLL_REGION_POSITION)} {report()}",
                         pytrace=False,
                     )
+                assert await source.evaluate(SCROLL_REGION_POSITION) == pytest.approx(
+                    position, abs=0.5
+                )
                 await expect(panel.get_by_text("Last acknowledged: —")).to_have_count(0)
                 await panel.get_by_role("button", name="Stop").click()
                 await expect(panel.get_by_role("status")).to_have_text("Stopped", timeout=15000)

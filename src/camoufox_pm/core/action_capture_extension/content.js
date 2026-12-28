@@ -138,13 +138,15 @@
     if (continuing) {
       wheel.ticks = now - wheel.lastTick <= BURST_GAP_MS ? Math.min(3, wheel.ticks + 1) : 1;
       wheel.lastTick = now;
-      wheel.endedAt = null;
       wheel.event = event;
       const current = wheelPosition(target);
-      // More than two notches may arrive before the first frame. Keep
-      // only a bounded count for this unchanged starting position.
-      wheel.pendingFrames = current.every((v, i) => v === wheel.tickStart[i])
-        ? Math.min(7, wheel.pendingFrames + 1) : 0;
+      // Once multiple ticks have queued before a frame, a changed position
+      // alone cannot drain them. Only distinct trusted ends consume the queue.
+      const awaitingFrame = wheel.pendingFrames > 0 ||
+        current.every((v, i) => v === wheel.tickStart[i]) ||
+        (wheel.resumeUntil === null && wheel.endedAt?.every((v, i) => v === current[i]));
+      wheel.pendingFrames = awaitingFrame ? Math.min(7, wheel.pendingFrames + 1) : 0;
+      wheel.endedAt = null;
       wheel.tickStart = current;
       wheel.overlapping = true;
       wheel.resumeUntil = null;

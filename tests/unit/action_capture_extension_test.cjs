@@ -381,6 +381,26 @@ for (let i = 0; i < 3; i++) {
 scroller.scrollTop++;
 scroll();
 assert.equal(pending, undefined, 'No fourth movement was authorized');
+// A and B arrive together. A moves before C, but its scrollend is still
+// pending. The first changed position must not consume both A and B.
+listeners.get('wheel')(wheel);
+listeners.get('wheel')(wheel);
+scroller.scrollTop += 4;
+scroll();
+listeners.get('wheel')(wheel);
+end();
+for (let i = 0; i < 2; i++) {
+  const offset = scroller.scrollTop;
+  clock += 65;
+  scroller.scrollTop += 4;
+  scroll();
+  end();
+  assert.equal(contentMessages.at(-1).scroll_before[1], offset);
+  assert.equal(contentMessages.at(-1).scroll_after[1], offset + 4);
+}
+scroller.scrollTop++;
+scroll();
+assert.equal(pending, undefined, 'The third end must close the last queued notch');
 // A sustained burst can advance between ticks and still deliver the
 // preceding end more than one batch before the last animation frame.
 for (let i = 0; i < 3; i++) {
