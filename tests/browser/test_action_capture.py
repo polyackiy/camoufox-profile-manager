@@ -646,11 +646,24 @@ async def test_manager_routes_reviewed_actions_and_ends_the_session(
         await source.wait_for_function(SCROLL_REGION_SETTLED, timeout=8_000)
         position = await source.evaluate(SCROLL_REGION_POSITION)
         assert position > 0
-        await target.wait_for_function(
-            f"goal => Math.abs({SCROLL_REGION_POSITION} - goal) <= 0.5",
-            arg=position,
-            timeout=8_000,
-        )
+        try:
+            await target.wait_for_function(
+                f"goal => Math.abs({SCROLL_REGION_POSITION} - goal) <= 0.5",
+                arg=position,
+                timeout=8_000,
+            )
+        except PlaywrightTimeoutError:
+            if scenario != "controller-fast":
+                raise
+            snapshot = await status()
+            assert snapshot is not None
+            captured = previous_endpoint is not None and abs(previous_endpoint[1] - position) <= 0.5
+            pytest.fail(
+                f"Rapid scroll mismatch: phase={snapshot.phase} reason={snapshot.reason} "
+                f"admitted={scroll_submissions} contiguous={contiguous} captured={captured} "
+                f"acked={snapshot.followers[0].last_acknowledged} uncertain={snapshot.uncertain}",
+                pytrace=False,
+            )
         return position
 
     navigation = asyncio.create_task(navigate_leader())

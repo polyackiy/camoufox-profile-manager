@@ -6,6 +6,7 @@
     (value) => value.toString(16).padStart(2, '0')).join('');
   const WHEEL_WINDOW_MS = 450;
   const WHEEL_BATCH_MS = 40;
+  const BURST_GAP_MS = 3 * WHEEL_BATCH_MS;
   let generation = null;
   let stopped = false;
   let wheel = null, wheelTimer = null;
@@ -121,6 +122,8 @@
       (Math.sign(wheel.deltaX) === Math.sign(deltaX) || wheelTarget(hit, 1, 0) === null) &&
       (Math.sign(wheel.deltaY) === Math.sign(deltaY) || wheelTarget(hit, 0, 1) === null);
     if (continuing) {
+      wheel.ticks = now - wheel.lastTick <= BURST_GAP_MS ? Math.min(3, wheel.ticks + 1) : 1;
+      wheel.lastTick = now;
       wheel.event = event;
       const current = wheelPosition(target);
       // More than two notches may arrive before the first frame. Keep
@@ -140,7 +143,7 @@
     wheel = {
       point, event, deltaX, deltaY, mode, target, size: wheelSize(target), rect: wheelRect(target),
       tickStart, before: tickStart, observed: null, until: now + WHEEL_WINDOW_MS,
-      overlapping: false, pendingFrames: 0, resumeUntil: null,
+      ticks: 1, lastTick: now, overlapping: false, pendingFrames: 0, resumeUntil: null,
     };
   }
 
@@ -185,7 +188,13 @@
       if (wheel && !wheel.event.defaultPrevented && now < wheel.until && (overlapping || unmoved)) {
         // Each separate completion consumes at most one queued notch.
         // Never extend the deadline on a scroll or scrollend.
-        wheel.resumeUntil = unmoved || wheel.pendingFrames > 0 ? null : now + WHEEL_BATCH_MS;
+        // For a sustained burst, a previous end can precede the next
+        // frame by more than one batch. Bound the extra interval from
+        // the last trusted tick, never from a later scroll callback.
+        const adjacent = now + WHEEL_BATCH_MS;
+        const resume = wheel.ticks >= 3 ? Math.max(adjacent, wheel.lastTick + BURST_GAP_MS) : adjacent;
+        wheel.resumeUntil = unmoved || wheel.pendingFrames > 0 ? null : resume;
+        wheel.ticks = 1;
         wheel.pendingFrames = Math.max(0, wheel.pendingFrames - 1);
         wheel.overlapping = wheel.pendingFrames > 0;
       } else {
