@@ -10,10 +10,12 @@ import argparse
 import contextlib
 import contextvars
 import datetime
+import hashlib
 import http.server
 import ipaddress
 import json
 import os
+import platform
 import re
 import secrets
 import socket
@@ -397,13 +399,38 @@ def tls_fixture(directory):
     return certificate, private
 
 
-def install_copy(destination):
+def desktop_package():
+    """Identify the exact output from this job, without exporting a local path."""
+    machine = platform.machine()
+    arch = {"AMD64": "x86_64", "aarch64": "arm64"}.get(machine, machine)
+    if arch not in {"x86_64", "arm64"}:
+        raise RuntimeError("Unsupported package architecture")
+    filename = {
+        "darwin": f"camoufox-pm-macos-{arch}.dmg",
+        "win32": f"camoufox-pm-windows-{arch}-setup.exe",
+        "linux": f"camoufox-pm-linux-{arch}.tar.gz",
+    }[sys.platform]
+    artifact = ROOT / "dist" / filename
+    checksum = artifact.with_name(filename + ".sha256")
+    if any(path.is_symlink() or not path.is_file() for path in (artifact, checksum)):
+        raise RuntimeError("Missing or linked desktop package or checksum")
+    with artifact.open("rb") as source:
+        size = os.fstat(source.fileno()).st_size
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+    if not size or checksum.read_text(encoding="ascii") != f"{digest}  {filename}\n":
+        raise RuntimeError("Desktop package checksum mismatch")
+    return artifact, {"architecture": arch, "sha256": digest, "bytes": size}
+
+
+def install_copy(destination, *, expected_package=None):
+    artifact, identity = desktop_package()
+    if expected_package is not None and identity != expected_package:
+        raise RuntimeError("Desktop package changed during acceptance")
     destination.mkdir()
     if sys.platform == "darwin":
-        image = next((ROOT / "dist").glob("*.dmg"))
         mount = destination / "mount"
         subprocess.run(
-            ["hdiutil", "attach", str(image), "-nobrowse", "-mountpoint", str(mount)],
+            ["hdiutil", "attach", str(artifact), "-nobrowse", "-mountpoint", str(mount)],
             check=True,
             capture_output=True,
         )
@@ -420,12 +447,10 @@ def install_copy(destination):
             subprocess.run(["hdiutil", "detach", str(mount)], check=True, capture_output=True)
         return destination / "Manager.app" / "Contents" / "MacOS" / "camoufox-pm"
     if sys.platform == "win32":
-        installer = next((ROOT / "dist").glob("*-setup.exe"))
-        subprocess.run([str(installer), "/S", f"/D={destination}"], check=True, timeout=180)
+        subprocess.run([str(artifact), "/S", f"/D={destination}"], check=True, timeout=180)
         return destination / "camoufox-pm.exe"
-    archive = next((ROOT / "dist").glob("*.tar.gz"))
     # This is the artifact built in this job, not user-supplied profile input.
-    with tarfile.open(archive) as package:
+    with tarfile.open(artifact) as package:
         package.extractall(destination, filter="data")
     return destination / "camoufox-pm" / "camoufox-pm"
 
@@ -560,6 +585,7 @@ class Device:
         *,
         native_control=None,
         startup_dir=None,
+        expected_package=None,
     ):
         self.work = work
         self.startup_dir = startup_dir if startup_dir is not None else work
@@ -569,7 +595,7 @@ class Device:
         self.password = secrets.token_urlsafe(24)
         work.mkdir(mode=0o700)
         install = work / "installed"
-        executable = install_copy(install)
+        executable = install_copy(install, expected_package=expected_package)
         provision_test_trust(install, certificate)
         data = work / "data"
         data.mkdir(mode=0o700)
@@ -1233,6 +1259,7 @@ def main():
                     browser = playwright.chromium.launch()
                     try:
                         phase = "installed-startup"
+                        _, result["manager_package"] = desktop_package()
                         for name in ("owner", "recipient"):
                             devices.append(
                                 Device(
@@ -1241,6 +1268,7 @@ def main():
                                     certificate,
                                     arguments.vault,
                                     native_control=playwright.firefox.executable_path,
+                                    expected_package=result["manager_package"],
                                 )
                             )
                             result.update(verified_build_pair(devices[-1]))
