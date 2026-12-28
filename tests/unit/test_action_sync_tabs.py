@@ -237,3 +237,18 @@ async def test_mismatched_review_reports_viewport_without_resizing(tab, configur
         await review(tab)
     assert not any(page.listeners.values())
     assert page.viewport_size == ({"width": WIDTH, "height": HEIGHT + 1} if configured else None)
+
+
+async def test_replaced_click_preflight_cannot_dispatch_the_new_hit(tab):
+    _, page = tab
+    reviewed = await review(tab)
+    try:
+        first = await reviewed.prepare_click(Click(1, 142, 231))
+        second = await reviewed.prepare_click(Click(2, 142, 231))
+        with pytest.raises(ReviewedTabRejected):
+            await first()
+        assert page.document.evaluate.await_count == 3
+        await second()
+        assert page.document.evaluate.await_count == 4
+    finally:
+        await reviewed.close()

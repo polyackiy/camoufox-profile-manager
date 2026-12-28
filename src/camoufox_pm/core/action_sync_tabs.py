@@ -1,7 +1,7 @@
-"""Reviewed click and scroll playback for controlled pages, with no page-callable bridge.
+"""Reviewed click and scroll playback without a page-callable bridge.
 
-The Playwright handle pins the document across preflight and dispatch. The page
-still controls its own DOM, and the evaluation world can vary by engine.
+The Playwright handle pins the document across preflight and dispatch. External
+HTTPS requires the managed Camoufox Xray sandbox. Pages control their own DOM.
 Playback is a synthetic DOM click without a physical pointer sequence or
 trusted user activation.
 """
@@ -28,7 +28,17 @@ if TYPE_CHECKING:
 # integer coordinates. A single synchronous evaluation guards the hit and clicks
 # it within the execution context of the reviewed document's root handle.
 _REVIEWED_DOCUMENT = """
-    if (window !== window.top || document.documentElement !== root || !root.isConnected ||
+    const root = review.root;
+    const external = !['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
+    // Defense in depth for the pinned managed browser. Reject a page-world
+    // context, including a non-isolated browser. Never call page functions
+    // or dereference members of an unwrapped page object.
+    if (external && (location.protocol !== 'https:' ||
+        typeof XPCNativeWrapper !== 'function' || document.defaultView === globalThis ||
+        document.wrappedJSObject === document ||
+        XPCNativeWrapper(document.wrappedJSObject) !== document ||
+        XPCNativeWrapper(window.wrappedJSObject) !== document.defaultView)) return false;
+    if (window !== window.top || !root || document.documentElement !== root || !root.isConnected ||
         (location.protocol !== 'http:' && location.protocol !== 'https:') ||
         location.href !== url || location.origin !== origin || window.origin !== origin ||
         innerWidth !== width || innerHeight !== height || document.designMode === 'on' ||
@@ -40,7 +50,7 @@ _REVIEWED_DOCUMENT = """
 _REVIEWED_HIT = """
     const shadowHost = /^(article|aside|blockquote|body|div|footer|h[1-6]|header|main|nav|p|section|span)$/;
     if (!(hit instanceof HTMLElement) || hit.getRootNode() !== document ||
-        shadowHost.test(hit.localName)) return false;
+        (!documentScroll && shadowHost.test(hit.localName))) return false;
     const unsupported = 'input,textarea,select,option,label,iframe,frame,object,embed,' +
         'dialog,:disabled,[inert],a[download],area[download],[role~="textbox"],[role~="searchbox"],' +
         '[role~="combobox"],[role~="spinbutton"],[role~="listbox"],[role~="slider"]';
@@ -54,7 +64,7 @@ _REVIEWED_HIT = """
 """
 
 _CLICK = (
-    "(root, {url, origin, width, height, point, dispatch}) => {"
+    "(review, {url, origin, width, height, point, dispatch}) => {"
     + """
     if (point === null && (innerWidth !== width || innerHeight !== height)) {
         return 'viewport_mismatch';
@@ -68,10 +78,23 @@ _CLICK = (
         return false;
     }
     const hit = document.elementFromPoint(x, y);
+    const documentScroll = false;
 """
     + _REVIEWED_HIT
     + """
-    if (dispatch) HTMLElement.prototype.click.call(hit);
+    const {left, top, width: w, height: h} = hit.getBoundingClientRect();
+    const rect = [left, top, w, h];
+    const link = hit.closest('a,area');
+    if (!dispatch) {
+        review.click = {hit, rect, link, href: link?.href, target: link?.target};
+        return true;
+    }
+    const expected = review.click;
+    review.click = null;
+    if (!expected || expected.hit !== hit || expected.link !== link ||
+        expected.href !== link?.href || expected.target !== link?.target ||
+        !rect.every((value, i) => value === expected.rect[i])) return false;
+    HTMLElement.prototype.click.call(hit);
     return true;
 }"""
 )
@@ -83,17 +106,20 @@ _WHEEL_UTILITIES = (
     .read_text(encoding="utf-8")
 )
 _SCROLL = (
-    "(root, {url, origin, width, height, point, before, after, size, rect, expires, target}) => {"
+    "(review, {url, origin, width, height, point, before, after, size, rect, expires, target}) => {"
     + _REVIEWED_DOCUMENT
     + _WHEEL_UTILITIES
     + """
     const [x, y] = point;
     const hit = document.elementFromPoint(x, y);
+    const scroller = wheelTarget(hit, after[0] - before[0], after[1] - before[1]);
+    // The Xray sandbox cannot inspect a closed shadow tree. For a generic
+    // host hit, only move the document itself. No input is sent to the host.
+    const documentScroll = external && scroller === document.scrollingElement;
 """
     + _REVIEWED_HIT
     + """
-    const scroller = wheelTarget(hit, after[0] - before[0], after[1] - before[1]);
-    if (scroller === null || !wheelHitCanBeReviewed(hit) ||
+    if (scroller === null || (!documentScroll && !wheelHitCanBeReviewed(hit)) ||
         !wheelSize(scroller).every((value, index) => value === size[index]) ||
         !wheelRect(scroller).every((value, index) => value === rect[index])) return false;
     const {left, top, width: hitWidth, height: hitHeight} = hit.getBoundingClientRect();
@@ -143,6 +169,7 @@ class ReviewedTab:
         self._height = height
         self._handle: JSHandle | None = None
         self._scroll_target: JSHandle | None = None
+        self._click_generation = 0
         self._valid = True
         self._listeners = ExitStack()
 
@@ -171,11 +198,13 @@ class ReviewedTab:
         try:
             reviewed._listen()
             try:
-                reviewed._handle = await page.evaluate_handle("() => document.documentElement")
+                # Keep the snapshot private to the remote handle. Never put
+                # captured state on a DOM node, window or page-visible binding.
+                reviewed._handle = await page.evaluate_handle(
+                    "() => ({root: document.documentElement, click: null})"
+                )
             except Error:
                 raise ReviewedTabRejected() from None
-            if reviewed._handle.as_element() is None:
-                raise ReviewedTabRejected()
             await reviewed._evaluate(None)
             return reviewed
         except BaseException:
@@ -274,12 +303,14 @@ class ReviewedTab:
         """Check a bounded hit, then hand the broker a single-use browser command."""
         self._check_point(click)
         point = [click.x, click.y]
+        self._click_generation += 1
+        generation = self._click_generation
         await self._evaluate(point)
         spent = False
 
         async def send() -> None:
             nonlocal spent
-            if spent:
+            if spent or generation != self._click_generation:
                 raise ReviewedTabRejected()
             spent = True
             await self._evaluate(point, dispatch=True)
