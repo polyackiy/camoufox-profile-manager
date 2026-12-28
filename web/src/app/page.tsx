@@ -27,6 +27,7 @@ import {
 
 import { useI18n } from '@/components/i18n-provider'
 import { useAuth } from '@/components/login-gate'
+import { LiveActions } from '@/components/live-actions'
 import { ProfileSyncPanel, syncPhaseLabel } from '@/components/profile-sync-panel'
 import { profileSyncAPI, type ProfileSyncBinding } from '@/lib/sync-api'
 import { BrowserSetup } from '@/components/browser-setup'
@@ -73,7 +74,7 @@ const COLUMNS: { key: SortKey; label: string; className?: string }[] = [
 
 export default function ProfilesPage() {
   const { t, locale } = useI18n()
-  const { canManageAccess, role, revalidate: revalidateAuth } = useAuth()
+  const { canManageAccess, role, actorKind, revalidate: revalidateAuth } = useAuth()
   const can = (profile: Profile, permission: 'view' | 'edit' | 'launch' | 'export') => canManageAccess || profile.permissions?.[permission] === true
   const [syncFor, setSyncFor] = useState<Profile | 'available' | null>(null)
   const [syncBindings, setSyncBindings] = useState<ProfileSyncBinding[]>([])
@@ -762,6 +763,7 @@ export default function ProfilesPage() {
           <select id="profile-tag-filter" className="field field-compact w-[170px]" value="" disabled={tagFilters.length >= 20} onChange={event => { if (event.target.value && !tagFilters.includes(event.target.value)) setTagFilters(current => [...current, event.target.value]) }}><option value="">{t('Add tag filter')}</option>{availableTags.filter(tag => !tagFilters.includes(tag)).map(tag => <option key={tag} value={tag}>{tag}</option>)}</select>
           {tagFilters.map(tag => <button key={tag} className="btn btn-default h-7" onClick={() => setTagFilters(current => current.filter(value => value !== tag))} aria-label={t('Remove tag filter {tag}', { tag })}>{tag} ×</button>)}
           {tagFilters.length > 0 && <span className="text-[11px] text-ink-dim">{t('Match all selected tags')}</span>}
+          {role === 'administrator' && actorKind === 'session' && <LiveActions profiles={profiles} running={running} />}
           <button className="btn btn-ghost ml-auto" onClick={() => applyView(DEFAULT_VIEW)}>{t('Clear filters')}</button>
         </div>
       </section>

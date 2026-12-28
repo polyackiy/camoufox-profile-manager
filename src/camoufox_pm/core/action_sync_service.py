@@ -355,8 +355,8 @@ async def prepare_action_leader(
 ) -> AsyncIterator[PreparedActionLeader]:
     """Explicit reviewed launch. A caller owns this context until Stop drains.
 
-    Normal launches and public HTTP routes do not call this entry point. The
-    eventual controller keeps preparation and Start in one owned service task.
+    The local administrator panel goes through the controller, which keeps
+    preparation and Start in one owned task. Normal launches never capture.
     """
     from .browser_install import ensure_browser_ready, managed_executable
 

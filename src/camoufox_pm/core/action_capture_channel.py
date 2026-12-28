@@ -35,6 +35,10 @@ from .action_capture import (
 from .update_permissions import _WindowsSecurity, verify_private_path
 
 _RESPONSE_SECONDS = 4.0  # Native host waits at most five seconds for a response.
+# Cold tabs may take longer to answer the extension. The host is reading
+# browser input at this point. Its five-second reply clock starts only
+# after it forwards the signed acknowledgement to the manager.
+_ARM_SECONDS = 8.0
 _REVIEW_SECONDS = 60.0  # Native host waits 65 seconds for the reviewed arm.
 _T = TypeVar("_T")
 
@@ -497,7 +501,7 @@ class CaptureChannel:
             ):
                 raise CaptureRejected()
             self._live_browser()
-            deadline = min(self._review_deadline, self._loop.time() + _RESPONSE_SECONDS)
+            deadline = min(self._review_deadline, self._loop.time() + _ARM_SECONDS)
             await self._send({"arm": True}, deadline)
             armed, _ = await self._receive(deadline)
             validate_arm_ack(armed, self.generation, binding.tab)

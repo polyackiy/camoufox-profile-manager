@@ -61,6 +61,16 @@ export function matchesReview({ sessionId, leader, followers }: ReviewedGroup, s
     leader.width === binding.width && leader.height === binding.height
 }
 
+export function readyToStart(group: ReviewedGroup, status: ActionStatus) {
+  const { followers } = group
+  return matchesReview(group, status) && compatibleGroup(group) && status.followers.length === followers.length &&
+    followers.every((item, index) => {
+      const row = status.followers[index]
+      return row.profile_id === item.profileId && row.last_acknowledged === 0 &&
+        row.in_flight === null && !row.uncertain
+    }) && !status.partial && !status.uncertain
+}
+
 type Props = {
   group: ReviewedGroup
   status: ActionStatus
@@ -93,12 +103,7 @@ export function ReviewedActionPanel({ group, status, onCommand }: Props) {
   const { leader, followers } = group
   const { phase } = status
   const matches = matchesReview(group, status)
-  const ready = matches && compatibleGroup(group) && status.followers.length === followers.length &&
-    followers.every((item, index) => {
-      const row = status.followers[index]
-      return row.profile_id === item.profileId && row.last_acknowledged === 0 &&
-        row.in_flight === null && !row.uncertain
-    }) && !status.partial && !status.uncertain
+  const ready = readyToStart(group, status)
   const phaseLabel = {
     preparing: t('Preparing'), paused: t('Paused'), starting: t('Starting'),
     running: t('Running'), draining: t('Waiting for pending actions'),

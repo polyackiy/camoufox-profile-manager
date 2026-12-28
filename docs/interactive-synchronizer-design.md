@@ -1,12 +1,39 @@
-# Interactive profile action synchronization — proposed architecture
+# Interactive profile action synchronization
 
-Status: disabled developer capture gate; not a shipped feature. This follows the completed declarative
-[workflows](automation.md) in [#117](https://github.com/polyackiy/camoufox-profile-manager/issues/117).
-It is separate from experimental encrypted device snapshot synchronization.
-Normal launches gain no capture agent, endpoint, browser permission or automatic
-start. The opt-in disposable [capture feasibility tests](action-capture-feasibility.md)
-implement the first boundary below; production admission and controller gates
-remain required before the feature can be enabled.
+## Local preview
+
+The Profiles page connects a local administrator to real managed browser
+profiles. Ordinary profile launches do not capture input. Device snapshot sync
+and [workflows](automation.md) are separate features.
+
+1. Sign in with an administrator account on the bundled local web interface.
+   Anonymous mode, API keys, remote access and split-origin deployments cannot
+   operate the panel. Windows requires the desktop build with the console helper.
+2. Launch one to three followers. In each, leave exactly one tab on the same
+   controlled HTTP or HTTPS test page at `127.0.0.1` or `localhost`. Use a
+   different port from the manager. Start with profiles of equal window size.
+3. Choose **Synchronize actions**, select a stopped leader and the followers,
+   then choose **Prepare**. Open that test page in the leader's existing tab.
+   Check the actual pages, profile IDs, origin and viewport sizes before
+   confirming. The panel omits paths and query strings. Matching origins and
+   geometry alone cannot guarantee that buttons do the same thing.
+4. Choose **Start** to mirror supported single clicks and wheel movement.
+   Keep the panel open. Avoid forms and sensitive or irreversible actions.
+   Playback is synthetic. Text, passwords, paste and keyboard input are excluded.
+5. Choose **Stop** or **Pause** to end capture and drain submitted work.
+   A prepared group remains open. Close the leader manually before preparing
+   another session. Closing the dialog requests Stop. Missing status polls
+   for 15 seconds revoke the session, including during preparation. The
+   capture channel expires after at most 120 seconds of armed operation.
+
+The manager resolves follower handles from its live sessions. The panel
+accepts one tab per follower, so its displayed number is the sole tab's
+position. The leader tab number comes from the capture extension. The
+server checks the complete group and exact leader binding on Start.
+Each command requires the originating login and a same-origin request
+from the local interface. The API accepts no event stream or navigation URL.
+The [browser tests](action-capture-feasibility.md) cover controlled pages.
+Arbitrary sites and the full installed security matrix remain outside this preview.
 
 ## Internal controller status
 
@@ -20,7 +47,7 @@ After drain, different last acknowledgements set `partial`. Equal values can
 still accompany an uncertain send. A transport failure stops admission before
 another waiting follower can dispatch. Neither condition triggers a retry.
 The per-follower snapshot survives teardown without retaining event contents.
-There is no public controller endpoint.
+The panel reads this status from the local administrator API.
 
 ## Product scope
 
@@ -262,4 +289,4 @@ Pause and Stop revoke admission while preserving the browser group. A new Start
 requires preparing and confirming a fresh cohort. Status reports active drain
 and uncertain input outcomes. Application shutdown revokes the controller before
 closing browsers and waits for its task before releasing profile leases and
-closing the database. The status and control surface is internal to the manager.
+closing the database.

@@ -333,6 +333,52 @@ assert.equal(contentMessages.at(-1).scroll_after[1], firstEndpoint + 5);
 scroller.scrollTop++;
 scroll();
 assert.equal(pending, undefined);
+// A busy compositor can queue more than two notches at the same
+// starting position. Each distinct completion consumes one pending notch.
+for (let i = 0; i < 3; i++) listeners.get('wheel')(wheel);
+for (let i = 0; i < 3; i++) {
+  const before = scroller.scrollTop;
+  clock += 75;
+  scroller.scrollTop += 3;
+  scroll();
+  end();
+  assert.equal(contentMessages.at(-1).scroll_before[1], before);
+  assert.equal(contentMessages.at(-1).scroll_after[1], before + 3);
+}
+scroller.scrollTop++;
+scroll();
+assert.equal(pending, undefined, 'No fourth movement was authorized');
+// A sustained burst can advance between ticks and still deliver the
+// preceding end more than one batch before the last animation frame.
+for (let i = 0; i < 3; i++) {
+  clock += 60;
+  listeners.get('wheel')(wheel);
+  scroller.scrollTop += 3;
+  scroll();
+}
+end();
+const burstBoundary = scroller.scrollTop;
+clock += 65;
+scroller.scrollTop += 2;
+scroll();
+end();
+assert.equal(contentMessages.at(-1).scroll_before[1], burstBoundary);
+assert.equal(contentMessages.at(-1).scroll_after[1], burstBoundary + 2);
+scroller.scrollTop++;
+scroll();
+assert.equal(pending, undefined, 'The late final frame ends the burst');
+for (let i = 0; i < 3; i++) {
+  clock += 60;
+  listeners.get('wheel')(wheel);
+  scroller.scrollTop++;
+  scroll();
+}
+clock += 50;
+end();
+clock += 71;
+scroller.scrollTop++;
+scroll();
+assert.equal(pending, undefined, 'The end must not restart the burst interval');
 contentBrowser.runtime.onMessage.listeners[0]({kind:'stop'});
 assert.equal(listeners.size,0,'Stop must detach listeners');
 console.log('closed shadow, sensitive/synthetic input and listener cleanup contracts passed');
