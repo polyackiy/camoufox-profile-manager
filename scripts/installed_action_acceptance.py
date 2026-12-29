@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import os
+import platform
 import secrets
 import socket
 import tempfile
@@ -207,9 +208,15 @@ def exercise(d, url, screenshot, archives):
         click_button(source)
         assert clicks(source) == "2"
         print("Leader received trusted single click", flush=True)
+        # Cold Intel Mac runners can spend tens of seconds opening a tab.
+        # Distinguish delayed first delivery from no delivery. Only the test
+        # observer waits longer. Never send another click or renew its expiry.
+        started = time.monotonic()
+        intel_mac = platform.system() == "Darwin" and platform.machine() == "x86_64"
         try:
-            wait_for(lambda: clicks(target) == "1", 8)
+            wait_for(lambda: clicks(target) == "1", 30 if intel_mac else 8)
         finally:
+            print("First click observation (s)", round(time.monotonic() - started, 2))
             report()
         source.find_element("css selector", "input").click()
         time.sleep(0.5)
