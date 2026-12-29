@@ -40,7 +40,13 @@ def profile(device, name):
         {
             "name": name,
             "fingerprint_preset": "windows:0",
-            "browser_settings": {"geolocation": {"lat": 50.0, "lon": 10.0}},
+            # Leave room for the menu bar and Dock on smaller desktops so
+            # the OS need not clamp two otherwise identical windows differently.
+            "browser_settings": {
+                "window_width": 960,
+                "window_height": 600,
+                "geolocation": {"lat": 50.0, "lon": 10.0},
+            },
         },
     )
     directory = Path(info["storage_path"]).resolve()
@@ -317,13 +323,13 @@ if __name__ == "__main__":
             "Acceptance failed",
             type(exc).__name__,
             "line",
-            max(
+            next(
                 (
                     frame.lineno
-                    for frame in traceback.extract_tb(exc.__traceback__)
+                    for frame in reversed(traceback.extract_tb(exc.__traceback__))
                     if frame.filename == __file__
                 ),
-                default=0,
+                0,
             ),
         )
         raise SystemExit(1) from None
