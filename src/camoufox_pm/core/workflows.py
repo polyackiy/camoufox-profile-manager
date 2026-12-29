@@ -4,9 +4,11 @@ import asyncio
 from collections import deque
 from contextlib import nullcontext
 from datetime import datetime
+from typing import NamedTuple
 from uuid import uuid4
 
 from loguru import logger
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Response
 
 from camoufox_pm.api.principal import Principal
@@ -62,14 +64,33 @@ async def workflow_owner(storage, actor, session_hash=None):
     return {"kind": actor.kind, "username": actor.username, "user_id": user["id"] if user else None}
 
 
+class _CommittedStatus(NamedTuple):
+    status: int
+
+
+# Read only the browser's main-document timing entry in Camoufox's isolated
+# realm. Never consult page content, scripts or an origin-side receipt.
+_COMMITTED_OK = """url => {
+    if (typeof XPCNativeWrapper !== 'function' || document.defaultView === globalThis ||
+        document.wrappedJSObject === document ||
+        XPCNativeWrapper(document.wrappedJSObject) !== document ||
+        XPCNativeWrapper(window.wrappedJSObject) !== document.defaultView ||
+        window !== window.top || location.href !== url ||
+        navigator.serviceWorker?.controller) return false;
+    const entries = Performance.prototype.getEntriesByType.call(performance, 'navigation');
+    const entry = entries[0];
+    return entries.length === 1 && entry instanceof PerformanceNavigationTiming &&
+        entry.type === 'navigate' && entry.name === url && entry.redirectCount === 0 &&
+        entry.workerStart === 0 && entry.responseStatus === 200;
+}"""
+
+
 async def navigate_once(page, url, **options):
     """Distinguish a proxy challenge from the committed response without replay."""
     if not hasattr(page, "on"):
         return await page.goto(url, **options)
 
-    # Camoufox can expose the HTTP proxy challenge and the authenticated
-    # GET as separate navigation responses with no redirected_from link.
-    # Require exactly this pair before the only main-frame commit.
+    fresh = page.url.partition("#")[0] == "about:blank"
     responses: list[Response] = []
     commits: list[int] = []
 
@@ -90,24 +111,50 @@ async def navigate_once(page, url, **options):
         page.on("framenavigated", committed)
         try:
             result = await page.goto(url, **options)
+            if (
+                result is None
+                or result.status != 407
+                or not responses
+                or responses[0] is not result
+                or "proxy-authenticate" not in result.headers
+                or result.request.method != "GET"
+                or result.url != url
+                or page.url != url
+            ):
+                return result
+
+            # Firefox may report the authenticated GET separately, without
+            # linking it to the challenge via redirected_from.
+            if (
+                commits == [2]
+                and len(responses) == 2
+                and responses[1].status == 200
+                and responses[1].url == url
+                and responses[1].request.method == "GET"
+            ):
+                return responses[1]
+
+            # On the first navigation the challenge can be the sole network
+            # event. Require independent native confirmation of the exact 200
+            # and keep watching for competing responses and commits throughout.
+            if (
+                fresh
+                and commits == [1]
+                and len(responses) == 1
+                and url.startswith(("http://", "https://"))
+                and result.request.redirected_from is None
+            ):
+                try:
+                    ok = await asyncio.wait_for(page.evaluate(_COMMITTED_OK, url), 2)
+                except (PlaywrightError, asyncio.TimeoutError):
+                    return result
+                if ok is True and commits == [1] and len(responses) == 1 and page.url == url:
+                    return _CommittedStatus(200)
+            return result
         finally:
             page.remove_listener("framenavigated", committed)
     finally:
         page.remove_listener("response", observe)
-
-    if (
-        result is not None
-        and result.status == 407
-        and commits == [2]
-        and len(responses) == 2
-        and responses[0] is result
-        and "proxy-authenticate" in result.headers
-        and responses[1].status == 200
-        and result.url == responses[1].url == page.url == url
-        and result.request.method == responses[1].request.method == "GET"
-    ):
-        return responses[1]
-    return result
 
 
 class WorkflowEngine:
