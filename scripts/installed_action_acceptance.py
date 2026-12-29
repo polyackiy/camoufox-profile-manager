@@ -5,7 +5,6 @@ import hashlib
 import os
 import secrets
 import socket
-import sys
 import tempfile
 import threading
 import time
@@ -25,7 +24,7 @@ class Site(BaseHTTPRequestHandler):
 
     def do_GET(self):
         body = b"""<!doctype html><body style="height:30000px" data-count="0">
-        <button style="height:80px;width:160px" onclick="document.body.dataset.count++">Click</button>
+        <button style="height:80px;width:160px" onclick="document.body.dataset.count++;document.body.dataset.single=String(event.isTrusted &amp;&amp; event.detail===1)">Click</button>
         <input style="width:160px"><em style="display:block;height:29000px">Scroll</em>"""
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
@@ -106,6 +105,32 @@ def wheel(m, dy):
     )
 
 
+def pointer(source, actions):
+    source.actions.perform(
+        [
+            {
+                "type": "pointer",
+                "id": "mouse",
+                "parameters": {"pointerType": "mouse"},
+                "actions": actions,
+            }
+        ]
+    )
+
+
+def move_pointer(source, x, y):
+    pointer(
+        source, [{"type": "pointerMove", "origin": "viewport", "duration": 100, "x": x, "y": y}]
+    )
+
+
+def click_button(source):
+    move_pointer(source, 64, 40)
+    wait_for(lambda: source.execute_script("return !!document.querySelector('button:hover')"), 8)
+    pointer(source, [{"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0}])
+    assert source.execute_script("return document.body.dataset.single") == "true"
+
+
 def exercise(d, url, screenshot, archives):
     leader, lp = profile(d, "Leader")
     follower, fp = profile(d, "Follower")
@@ -166,20 +191,22 @@ def exercise(d, url, screenshot, archives):
     local = url.startswith("http://127.0.0.1:")
     expect(panel.get_by_role("button", name="Start")).to_be_disabled()
     if local:
-        source.find_element("css selector", "button").click()
+        click_button(source)
         assert clicks(source) == "1" and clicks(target) == "0"
+        move_pointer(source, 400, 380)
     panel.get_by_role("checkbox").check()
     panel.get_by_role("button", name="Start").click()
     expect(status).to_have_text("Running", timeout=35000)
     print("Running", flush=True)
     source.switch_to_window(source.current_window_handle, focus=True)
-    # Match the source panel test on cold desktop runners.
-    if sys.platform in ("darwin", "linux"):
-        ui.wait_for_timeout(12000)
+    # Separate paused and live pointer actions even on fast hosts.
+    ui.wait_for_timeout(1000)
     wait_for(lambda: source.execute_script("return document.visibilityState === 'visible'"), 8)
     if local:
         assert clicks(target) == "0"
-        source.find_element("css selector", "button").click()
+        click_button(source)
+        assert clicks(source) == "2"
+        print("Leader received trusted single click", flush=True)
         try:
             wait_for(lambda: clicks(target) == "1", 8)
         finally:
@@ -187,24 +214,7 @@ def exercise(d, url, screenshot, archives):
         source.find_element("css selector", "input").click()
         time.sleep(0.5)
         assert not target.execute_script("return document.activeElement.matches('input')")
-    source.actions.perform(
-        [
-            {
-                "type": "pointer",
-                "id": "mouse",
-                "parameters": {"pointerType": "mouse"},
-                "actions": [
-                    {
-                        "type": "pointerMove",
-                        "origin": "viewport",
-                        "duration": 100,
-                        "x": 400,
-                        "y": 380,
-                    }
-                ],
-            }
-        ]
-    )
+    move_pointer(source, 400, 380)
     if local:
         # Keep the pointer off the previously focused input. Require the
         # compositor to hit the intended region before sending a real burst.
@@ -227,6 +237,8 @@ def exercise(d, url, screenshot, archives):
             print("Positions", goal, position(target), flush=True)
             report()
         expect(status).to_have_text("Running")
+        if local:
+            assert clicks(target) == "1"
     if screenshot:
         panel.screenshot(path=screenshot)
     panel.get_by_role("button", name="Stop").click()
