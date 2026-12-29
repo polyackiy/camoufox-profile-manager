@@ -71,4 +71,10 @@ jobs:
         run: |
           runner=()
           if [[ "$RUNNER_OS" == Linux ]]; then runner=(xvfb-run -a); fi
+          # A cold Intel build can outlast the hosted display idle timer.
+          # Keep the virtual display active only for the headed checks.
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            caffeinate -u -t 5 &
+            runner=(caffeinate -di)
+          fi
           "${runner[@]}" uv run --no-sync python -u -c 'import runpy, sys; sys.path.append(".test-driver"); runpy.run_module("scripts.installed_action_acceptance", run_name="__main__")'

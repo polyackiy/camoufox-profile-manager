@@ -185,6 +185,14 @@ def exercise(d, url, screenshot, archives):
             row["uncertain"],
         )
 
+    # Prepare only assigns a session ID. Marionette can accept a connection
+    # before the SDK has finished configuring the initial tab and extension.
+    # Wait for the installed manager to publish the ready browser context.
+    def leader_ready():
+        active = d.call("/browsers/active")["active_browsers"]
+        return any(item["profile_id"] == leader for item in active)
+
+    wait_for(leader_ready, 120)
     source = connect(d, lp, url)
     panel = ui.get_by_role("region", name="Review synchronized actions")
     status = panel.get_by_role("status")
@@ -197,9 +205,12 @@ def exercise(d, url, screenshot, archives):
         move_pointer(source, 400, 380)
     panel.get_by_role("checkbox").check()
     panel.get_by_role("button", name="Start").click()
-    expect(status).to_have_text("Running", timeout=35000)
+    try:
+        expect(status).to_have_text("Running", timeout=35000)
+    except AssertionError:
+        report()
+        raise
     print("Running", flush=True)
-    source.switch_to_window(source.current_window_handle, focus=True)
     # Separate paused and live pointer actions even on fast hosts.
     ui.wait_for_timeout(1000)
     wait_for(lambda: source.execute_script("return document.visibilityState === 'visible'"), 8)
