@@ -8,6 +8,7 @@ import asyncio
 import os
 import shutil
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -49,6 +50,32 @@ def trust_test_ca(directory, ca, *, existing=False):
     }
     for command in commands:
         subprocess.run(command, env=env, check=True, capture_output=True, timeout=20)
+
+
+@contextmanager
+def navigation_order(page):
+    """Retain only bounded main-frame status codes and commit markers."""
+    events = []
+
+    def response(item):
+        if (
+            len(events) < 8
+            and item.request.is_navigation_request()
+            and item.frame is page.main_frame
+        ):
+            events.append(item.status)
+
+    def commit(frame):
+        if len(events) < 8 and frame is page.main_frame:
+            events.append("commit")
+
+    page.on("response", response)
+    page.on("framenavigated", commit)
+    try:
+        yield events
+    finally:
+        page.remove_listener("response", response)
+        page.remove_listener("framenavigated", commit)
 
 
 async def close_session(manager, session, profile_id):
@@ -100,10 +127,14 @@ async def test_real_browser_both_destinations_refusal_and_cleanup(tmp_path, prot
         try:
             page = await session.camoufox.browser.new_page()
             for scheme, port in [("http", fixture.http_port), ("https", fixture.https_port)]:
-                response = await navigate_once(
-                    page, f"{scheme}://cpm-origin.invalid:{port}/proof", timeout=15000
+                with navigation_order(page) as events:
+                    response = await navigate_once(
+                        page, f"{scheme}://cpm-origin.invalid:{port}/proof", timeout=15000
+                    )
+                assert response.status == 200, (
+                    f"proxy={protocol} destination={scheme} auth={auth} "
+                    f"main_frame={events} selected={response.status}"
                 )
-                assert response.status == 200
                 assert await page.inner_text("body") == "CPM_PROXY_PROTOCOL_PROOF"
             if protocol.startswith("socks"):
                 destinations = [event[1] for event in fixture.events if event[0] == "connect"]
