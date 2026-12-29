@@ -652,6 +652,7 @@
   "work, client-a": "работа, клиент-а",
   "Comma-separated labels, up to 20. Tags are normalized to lowercase and do not change the browser fingerprint.": "Метки через запятую, до 20. Теги приводятся к нижнему регистру и не меняют фингерпринт браузера.",
   "Profile filters and saved views": "Фильтры профилей и сохранённые представления",
+  "Jump to running profile ({count})": "К запущенному профилю ({count})",
   "All groups": "Все группы",
   "Ungrouped": "Без группы",
   "Add tag filter": "Добавить фильтр по тегу",

@@ -235,6 +235,28 @@ class DesktopUI(unittest.TestCase):
         self.assertEqual(saved["browser_settings"]["executable_path"], "/opt/camoufox/camoufox")
         self.assertEqual(saved["browser_settings"]["proxy_auth"], "native")
 
+    def test_jump_to_running_profile(self):
+        self.profiles = [
+            {"id": f"p{i:02}", "name": f"Team {i:02}", "status": "active"}
+            for i in range(27)
+        ] + [{"id": "other", "name": "Other", "status": "active"}]
+        self.running_profile_ids = ["p00", "p26", "other"]
+        self.page.goto(self.origin)
+        search = self.page.get_by_role("textbox", name="Search profiles")
+        search.fill("Team")
+        jump = self.page.get_by_role("combobox", name="Jump to running profile (2)")
+        expect(jump.locator("option")).to_have_text([
+            "Jump to running profile (2)", "Team 00 · p00", "Team 26 · p26"
+        ])
+        selected = self.page.get_by_role("checkbox", name="Select Team 01")
+        selected.check()
+        jump.select_option("p26")
+        expect(self.page.get_by_role("row", name="Team 26")).to_be_focused()
+        expect(search).to_have_value("Team")
+        jump.select_option("p00")
+        expect(self.page.get_by_role("row", name="Team 00")).to_be_focused()
+        expect(selected).to_be_checked()
+
     def test_custom_build_archive_path_is_opt_in_each_time(self):
         profile = {"id": "local", "name": "Local", "status": "active", "created_at": "2026-01-01",
                    "browser_settings": {"os": "linux", "screen": "1920x1080",
