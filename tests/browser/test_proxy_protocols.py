@@ -246,3 +246,40 @@ async def test_persistent_socks5_auth_on_the_wire(tmp_path, monkeypatch, route):
         finally:
             await manager.close(profile.id)
     assert not fixture.tasks
+
+
+@pytest.mark.browser
+async def test_committed_proxy_status_uses_native_navigation_only(local_sites):
+    """A page cannot manufacture success when the second response event is missing."""
+    from camoufox.async_api import AsyncCamoufox
+
+    from camoufox_pm.core.workflows import _COMMITTED_OK
+
+    async with AsyncCamoufox(**offline_launch({"headless": True})) as browser:
+        for code in (200, 403, 407):
+            page = await browser.new_page()
+            url = local_sites.first
+
+            async def document(route, request, status=code):
+                await route.fulfill(
+                    status=status,
+                    content_type="text/html",
+                    body="""<script>
+                    document.title = 'running';
+                    Object.defineProperty(PerformanceResourceTiming.prototype,
+                        'responseStatus', {get() { return 200; }});
+                    Performance.prototype.getEntriesByType = () => [{
+                        type: 'navigate', name: location.href, redirectCount: 0,
+                        workerStart: 0, responseStatus: 200
+                    }];
+                    document.title = 'spoofed';
+                    </script>""",
+                )
+
+            await page.route("**/*", document)
+            response = await page.goto(url)
+            assert response.status == code
+            assert await page.title() == "spoofed"
+            assert await page.evaluate(_COMMITTED_OK, url) is (code == 200)
+            assert await page.evaluate(_COMMITTED_OK, url + "wrong") is False
+            await page.close()

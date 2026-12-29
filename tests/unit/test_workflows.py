@@ -765,3 +765,84 @@ async def test_single_navigation_proxy_challenge(case):
         assert response is (final if case == "accepted" else challenge)
     assert calls == [url]
     assert not listeners
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "confirmed",
+        "denied",
+        "unavailable",
+        "timeout",
+        "new_commit",
+        "late_response",
+        "changed_url",
+        "redirect",
+        "reused",
+        "truthy",
+        "cancel",
+    ],
+)
+async def test_lone_proxy_challenge_needs_native_commit_proof(case):
+    from playwright.async_api import Error as PlaywrightError
+
+    from camoufox_pm.core.workflows import navigate_once
+
+    listeners = {}
+    calls = []
+    url = "https://origin.invalid/proof"
+    main = object()
+    page = SimpleNamespace(
+        main_frame=main,
+        url=url if case == "reused" else "about:blank#startup",
+        on=listeners.__setitem__,
+        remove_listener=lambda event, callback: listeners.pop(event),
+    )
+    challenge = SimpleNamespace(
+        status=407,
+        url=url,
+        frame=main,
+        request=SimpleNamespace(
+            is_navigation_request=lambda: True,
+            method="GET",
+            redirected_from=object() if case == "redirect" else None,
+        ),
+        headers={"proxy-authenticate": "Basic"},
+    )
+
+    async def goto(destination, **kwargs):
+        calls.append(destination)
+        listeners["response"](challenge)
+        page.url = destination
+        listeners["framenavigated"](main)
+        return challenge
+
+    async def evaluate(_script, expected):
+        assert expected == url
+        assert case not in ("redirect", "reused")
+        if case == "cancel":
+            raise asyncio.CancelledError
+        if case == "timeout":
+            raise asyncio.TimeoutError
+        if case == "unavailable":
+            raise PlaywrightError("Context destroyed")
+        if case == "late_response":
+            listeners["response"](challenge)
+        if case == "new_commit":
+            listeners["framenavigated"](main)
+        if case == "changed_url":
+            page.url += "/other"
+        if case == "truthy":
+            return "true"
+        return case != "denied"
+
+    page.goto = goto
+    page.evaluate = evaluate
+    if case == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            await navigate_once(page, url)
+    else:
+        response = await navigate_once(page, url)
+        assert response.status == (200 if case == "confirmed" else 407)
+    assert calls == [url]
+    assert not listeners
