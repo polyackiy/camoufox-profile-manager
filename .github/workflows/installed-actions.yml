@@ -1,0 +1,74 @@
+name: Installed action synchronization
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/installed-actions.yml'
+      - 'scripts/installed_action_acceptance.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installed-actions-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  installed:
+    name: Installed actions (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2022, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          python-version: '3.12'
+      - name: Install locked build and acceptance dependencies
+        run: uv sync --locked --extra build --extra dev --extra sync
+      - name: Install Linux desktop runtime
+        if: runner.os == 'Linux'
+        run: |
+          # Normalize direct and mirror+file sources while preserving APT trust.
+          sudo python3 scripts/configure_ci_apt.py --root /
+          uv run --no-sync playwright install-deps firefox chromium
+          sudo apt-get install -y xvfb libegl1 libgl1 libxkbcommon0 libxcb-cursor0 libnss3-tools libasound2 libxcomposite1 libxdamage1 libxrandr2 libxtst6 libgbm1 libgtk-3-0 libdbus-1-3 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libxkbcommon-x11-0 libx11-xcb1
+          uv pip install PyQt6 PyQt6-WebEngine qtpy
+      - name: Install Windows installer compiler
+        if: runner.os == 'Windows'
+        run: choco install nsis --no-progress -y
+      - name: Install the upstream paired Camoufox browser
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: uv run --no-sync python scripts/install_ci_browser.py
+      - name: Install UI automation browser
+        run: uv run --no-sync playwright install chromium
+      - name: Verify native Windows renderer convergence
+        if: runner.os == 'Windows'
+        # Same bounded native Firefox preflight used by the browser matrix.
+        # It never changes product preferences or relaxes exact canvas equality.
+        run: |
+          uv run --no-sync playwright install firefox
+          uv run --no-sync python -m scripts.prepare_ci_windows_renderer --output canvas-diagnostics/windows-renderer-preflight
+      - name: Build normal desktop application and installer
+        run: uv run --no-sync python scripts/build_desktop.py --package
+      - name: Install test-only driver outside the application
+        run: uv pip install --target .test-driver marionette-driver==3.8.0
+      - name: Verify installed clicks, reversal and stop
+        shell: bash
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          runner=()
+          if [[ "$RUNNER_OS" == Linux ]]; then runner=(xvfb-run -a); fi
+          "${runner[@]}" uv run --no-sync python -u -c 'import sys; sys.path.append(".test-driver"); from scripts.installed_action_acceptance import main; main()'
