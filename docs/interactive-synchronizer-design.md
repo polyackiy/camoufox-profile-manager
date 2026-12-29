@@ -235,7 +235,7 @@ after preflight, before invoking the reviewed send callable. That callable must
 begin submission on invocation and settle only when it can send no further input.
 Production native transport and this settlement contract, current administrator
 cookie and lease checks, scoped close-all and maintenance coordination, reviewed
-tab geometry and unit-aware wheel playback remain part of #162 acceptance.
+tab geometry and unit-aware wheel playback are covered by the installed checks required in #163.
 
 The internal manager path now takes an authenticated cookie session and pins the
 immutable user ID. It checks current administrator authority and every live

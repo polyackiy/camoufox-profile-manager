@@ -169,9 +169,15 @@ and pass or the first prompt that failed. On a timeout, include the one line
 starting with `Scroll diagnostic`. The scenario uses disposable local test
 profiles and the source manager with its frozen native helper.
 
-## Boundaries still blocking a user preview
+## Remaining installed acceptance
 
-- [#162](https://github.com/polyackiy/camoufox-profile-manager/issues/162): manager-owned admission, administrator cookie authority, exact live session/tab mappings, private IPC access restrictions, installed-host discovery, ordered playback, bounded I/O and stop/drain integration with workflows, updates and shutdown.
+Use [#163](https://github.com/polyackiy/camoufox-profile-manager/issues/163) for
+both the broker and controller. On each installed build verify administrator
+cookie authority, live session and tab identity, private IPC, helper discovery,
+ordered playback and bounded I/O. Confirm that Stop drains work before shutdown,
+maintenance or release of profile leases. Check closed-profile exports, backups
+and device snapshots for capture data.
+
 - The wheel adapter uses trusted wheel events and reads the source region's
   actual scroll offsets. The event path and the live hit must resolve to the
   same scroll region. A direction change starts from a fresh measurement.
@@ -182,7 +188,8 @@ profiles and the source manager with its frozen native helper.
   moves must resolve to the same reviewed region. Physical-device and
   broader site acceptance remain open. See [MDN's unit contract](https://developer.mozilla.org/en-US/docs/Web/API/WheelEvent/deltaMode)
   and the [upstream input implementation](https://github.com/daijro/camoufox/blob/main/browser/additions/juggler/protocol/PageHandler.js).
-- [#163](https://github.com/polyackiy/camoufox-profile-manager/issues/163): explicit paused controller, reviewed origins and compatible viewports, visible selected targets, tab mapping, EN/RU/zh-CN controls and native/security acceptance.
+- Verify the paused start, reviewed origins, matching viewports, visible targets,
+  tab mapping and keyboard controls in English, Russian and Simplified Chinese.
 - No arbitrary attachment to running profiles, physical-device parity, browser
   chrome, text/IME, keyboard or cloud relay is covered. Browser binaries,
   fingerprints and proxy settings remain owned by upstream/current manager

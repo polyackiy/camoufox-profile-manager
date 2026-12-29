@@ -30,37 +30,30 @@ Release acceptance uses the actual installers and retains data preservation
 reports and package checksums. Device synchronization remains experimental and
 explicitly opt-in; automatic application replacement remains disabled.
 
-## Ordered next work
+## Next work
 
-1. Validate an **interactive multi-window action synchronizer** after the
-   completed workflow engine. The [architecture](interactive-synchronizer-design.md)
-   records leader/target selection, trusted capture, tab mapping, stop/drain and
-   security gates. The [live panel tests](action-capture-feasibility.md) exercise a local
-   administrator session with real profiles and optional HTTPS document checks.
-   Broader site and input testing (#162) and full installed security acceptance
-   (#163) remain open.
-   Normal profile launches do not enable capture.
-2. Continue classifying the remaining Windows activation and shutdown incidents in
-   [#145](https://github.com/polyackiy/camoufox-profile-manager/issues/145). The
-   reproduced Windows ciphertext defect is fixed in [#143](https://github.com/polyackiy/camoufox-profile-manager/issues/143). Preserve
-   original ciphertext and fail-closed profile protection; use fixed diagnostics
-   and deterministic regressions before claiming an underlying cause. A passing
-   rerun alone does not close an intermittent bug. Upload readback/recovery and
-   serialized control-store initialization cover reproduced defects; they do not
-   prove the cause of every earlier platform refusal.
-3. Improve window organization and manual navigation through supported upstream
-   browser interfaces; preserve saved fingerprints and avoid an engine fork.
-   See [browser-interface.md](browser-interface.md).
-4. Keep the independent production/physical gates open: device-sync review and
-   compatibility [#82](https://github.com/polyackiy/camoufox-profile-manager/issues/82)/[#90](https://github.com/polyackiy/camoufox-profile-manager/issues/90),
-   updater trust/exact-package acceptance [#63](https://github.com/polyackiy/camoufox-profile-manager/issues/63),
-   and native Windows cold-host rendering [#73](https://github.com/polyackiy/camoufox-profile-manager/issues/73).
-   These scopes are not completed by ordinary same-runner CI or unsigned releases.
-5. Re-evaluate additional everyday workflows in #117, including explicit proxy
-   IP-change operations and bounded support reports. Define each operation's
-   permission, privacy and retry contract before implementation. Team sharing
-   and wider device combinations need separate decisions after the owner-device
-   safety contract is accepted.
+Use [#117](https://github.com/polyackiy/camoufox-profile-manager/issues/117) for product priorities.
+Record each test result in the issue that owns the remaining decision.
+
+| Owner | Next action | Evidence |
+| --- | --- | --- |
+| [#163](https://github.com/polyackiy/camoufox-profile-manager/issues/163) | Check the installed action synchronizer on all four desktop targets. Verify rapid reversals, stop, revocation and archive isolation. Include the intermittent Intel Mac startup and input failures. | [Live panel and physical input tests](action-capture-feasibility.md) |
+| [#117](https://github.com/polyackiy/camoufox-profile-manager/issues/117) | Reproduce the intermittent proxy challenge on macOS. Record response order and the main-frame commit without retrying navigation or recording credentials. | [Proxy support](proxy-support.md) |
+| [#90](https://github.com/polyackiy/camoufox-profile-manager/issues/90) | Complete physical handoff and recovery trials and obtain independent human review. Keep [#82](https://github.com/polyackiy/camoufox-profile-manager/issues/82) open until this gate passes. | [Support matrix](sync-support-matrix.md) and [review record](sync-security-review.md) |
+| [#63](https://github.com/polyackiy/camoufox-profile-manager/issues/63) | Decide production trust policy and offline key custody before testing approved package upgrades and rollback. Keep automatic replacement disabled. | [Update trust contract](update-signing.md) |
+| [#73](https://github.com/polyackiy/camoufox-profile-manager/issues/73) | Run the cold control on physical Windows before renderer preparation. Preserve the images and host metadata for upstream diagnosis. | [Physical Windows procedure](windows-canvas-rendering.md#repeat-the-cold-control-on-physical-windows) |
+
+The interactive synchronizer uses the [reviewed controller](interactive-synchronizer-design.md).
+Normal launches keep capture disabled. The remaining broker checks from #162 are
+tracked with the installed application in #163. The reproduced Windows shutdown
+case in [#145](https://github.com/polyackiy/camoufox-profile-manager/issues/145) is closed.
+Preserve the refusal to mutate a profile when process ownership is uncertain.
+
+Future work includes window organization and manual navigation through
+[supported browser interfaces](browser-interface.md), explicit proxy IP changes
+and bounded support reports. Define permissions, privacy and retry behavior
+before implementation. Team sharing and wider device combinations need separate
+decisions after the owner-device safety contract is accepted.
 
 The commercial-workflow comparison in #117 links official vendor sources. The
 implemented installer, browser, proxy library, cookies, templates, extensions,
