@@ -71,4 +71,4 @@ jobs:
         run: |
           runner=()
           if [[ "$RUNNER_OS" == Linux ]]; then runner=(xvfb-run -a); fi
-          "${runner[@]}" uv run --no-sync python -u -c 'import sys; sys.path.append(".test-driver"); from scripts.installed_action_acceptance import main; main()'
+          "${runner[@]}" uv run --no-sync python -u -c 'import runpy, sys; sys.path.append(".test-driver"); runpy.run_module("scripts.installed_action_acceptance", run_name="__main__")'

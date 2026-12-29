@@ -5,9 +5,11 @@ import hashlib
 import os
 import secrets
 import socket
+import sys
 import tempfile
 import threading
 import time
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -98,28 +100,63 @@ def wheel(m, dy):
     )
 
 
-def exercise(d, url, screenshot):
+def exercise(d, url, screenshot, archives):
     leader, lp = profile(d, "Leader")
     follower, fp = profile(d, "Follower")
     d.call(f"/profiles/{follower}/launch", {"headless": False})
     target = connect(d, fp, url)
     ui = d.page
-    ui.set_default_timeout(20000)
+    ui.set_default_timeout(60000)
     ui.goto(d.origin)
 
     def button(name):
         return ui.get_by_role("button", name=name, exact=True)
 
-    button("Synchronize actions").click(timeout=15000)
-    ui.get_by_label("Leader", exact=True).select_option(leader)
-    ui.locator(f'input[value="{follower}"]').check()
+    opener = button("Synchronize actions")
+    opener.focus()
+    opener.press("Enter")
+    select = ui.get_by_label("Leader", exact=True)
+    expect(select).to_be_focused()
+    select.select_option(leader)
+    selected = ui.locator(f'input[value="{follower}"]')
+    selected.focus()
+    expect(selected).to_be_focused()
+    selected.press("Space")
+    peer = ui.context.new_page()
+    peer.goto(d.origin)
+    for locale, language, label, action in (
+        ("ru", "Language", "Ведущий", "Подготовить"),
+        ("zh-CN", "Язык интерфейса", "主控", "准备"),
+        ("en", "界面语言", "Leader", "Prepare"),
+    ):
+        peer.get_by_role("combobox", name=language, exact=True).select_option(locale, timeout=8000)
+        ui.bring_to_front()
+        expect(ui.get_by_label(label, exact=True)).to_have_value(leader)
+        expect(selected).to_be_checked()
+        expect(button(action)).to_be_enabled()
+    peer.close()
+    print("Keyboard and languages passed")
     with ui.expect_response(lambda r: r.url.endswith("/action-sync/prepare")) as req:
         button("Prepare").click()
     assert req.value.ok, req.value.status
+    session_id = req.value.json()["id"]
+
+    def report():
+        state = d.call("/action-sync/status", {"id": session_id})
+        row = state["followers"][0]
+        print(
+            "Phase",
+            state["phase"],
+            state.get("reason"),
+            row["last_acknowledged"],
+            row["in_flight"],
+            row["uncertain"],
+        )
+
     source = connect(d, lp, url)
     panel = ui.get_by_role("region", name="Review synchronized actions")
     status = panel.get_by_role("status")
-    expect(status).to_have_text("Paused", timeout=30000)
+    expect(status).to_have_text("Paused", timeout=60000)
     local = url.startswith("http://127.0.0.1:")
     expect(panel.get_by_role("button", name="Start")).to_be_disabled()
     if local:
@@ -129,20 +166,46 @@ def exercise(d, url, screenshot):
     panel.get_by_role("button", name="Start").click()
     expect(status).to_have_text("Running", timeout=35000)
     print("Running", flush=True)
-    time.sleep(3)
-    for m in (source, target):
-        print(
-            m.execute_script(
-                "return [document.scrollingElement.scrollHeight,document.elementFromPoint(400,380).localName,document.visibilityState]"
-            )
-        )
+    source.switch_to_window(source.current_window_handle, focus=True)
+    # Match the source panel test on cold desktop runners.
+    if sys.platform in ("darwin", "linux"):
+        ui.wait_for_timeout(12000)
+    wait_for(lambda: source.execute_script("return document.visibilityState === 'visible'"), 8)
     if local:
         assert clicks(target) == "0"
         source.find_element("css selector", "button").click()
-        wait_for(lambda: clicks(target) == "1", 8)
+        try:
+            wait_for(lambda: clicks(target) == "1", 8)
+        finally:
+            report()
         source.find_element("css selector", "input").click()
         time.sleep(0.5)
         assert not target.execute_script("return document.activeElement.matches('input')")
+    source.actions.perform(
+        [
+            {
+                "type": "pointer",
+                "id": "mouse",
+                "parameters": {"pointerType": "mouse"},
+                "actions": [
+                    {
+                        "type": "pointerMove",
+                        "origin": "viewport",
+                        "duration": 100,
+                        "x": 400,
+                        "y": 380,
+                    }
+                ],
+            }
+        ]
+    )
+    if local:
+        # Keep the pointer off the previously focused input. Require the
+        # compositor to hit the intended region before sending a real burst.
+        hover = "return !!document.querySelector('em:hover')"
+        wait_for(lambda: source.execute_script(hover), 8)
+        time.sleep(0.3)
+        assert source.execute_script(hover)
     for dy in (96, -96, 96):
         before = position(source)
         for _ in range(24):
@@ -150,18 +213,34 @@ def exercise(d, url, screenshot):
             time.sleep(0.055)
         time.sleep(1)
         goal = position(source)
-        print("Positions", goal, position(target), status.inner_text(), flush=True)
+
         assert (goal - before) * dy > 0
-        wait_for(lambda goal=goal: abs(position(target) - goal) <= 0.5, 8)
+        try:
+            wait_for(lambda goal=goal: abs(position(target) - goal) <= 0.5, 8)
+        finally:
+            print("Positions", goal, position(target), flush=True)
+            report()
         expect(status).to_have_text("Running")
     if screenshot:
-        ui.screenshot(path=screenshot)
+        panel.screenshot(path=screenshot)
     panel.get_by_role("button", name="Stop").click()
     expect(status).to_have_text("Stopped", timeout=15000)
     wheel(source, 180)
     time.sleep(1)
     assert position(source) > goal and abs(position(target) - goal) <= 0.5
     print("Stop isolated", flush=True)
+    if archives:
+        from scripts.installed_action_archives import verify_archives
+
+        cookie = secrets.token_hex(16)
+        source.add_cookie(
+            {"name": "action-test", "value": cookie, "expiry": int(time.time()) + 3600}
+        )
+        source.delete_session()
+        target.delete_session()
+        ui.goto("about:blank")
+        d.call("/browsers/close-all", {})
+        print(verify_archives(d, leader, cookie, markers=(session_id,)))
 
 
 class ActionDevice(Device):
@@ -189,7 +268,12 @@ def main():
     parser.add_argument(
         "--public", action="store_true", help="Scroll the Python documentation without clicking"
     )
+    parser.add_argument(
+        "--archives", action="store_true", help="Check stopped profile archives on loopback"
+    )
     args = parser.parse_args()
+    if args.archives and args.public:
+        parser.error("Archive checks require disposable local data")
     with (
         tempfile.TemporaryDirectory() as work,
         ThreadingHTTPServer(("127.0.0.1", 0), Site) as site,
@@ -217,7 +301,7 @@ def main():
                 if args.public
                 else f"http://127.0.0.1:{site.server_port}/"
             )
-            exercise(d, url, args.screenshot)
+            exercise(d, url, args.screenshot, args.archives)
         finally:
             site.shutdown()
             d.close()
@@ -225,4 +309,21 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as exc:
+        # Playwright exceptions may embed the full UI including addresses.
+        print(
+            "Acceptance failed",
+            type(exc).__name__,
+            "line",
+            max(
+                (
+                    frame.lineno
+                    for frame in traceback.extract_tb(exc.__traceback__)
+                    if frame.filename == __file__
+                ),
+                default=0,
+            ),
+        )
+        raise SystemExit(1) from None
