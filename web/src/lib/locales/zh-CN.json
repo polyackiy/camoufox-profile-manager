@@ -557,6 +557,7 @@
   "work, client-a": "work, client-a",
   "Comma-separated labels, up to 20. Tags are normalized to lowercase and do not change the browser fingerprint.": "用逗号分隔，最多 20 个标签。标签会转换为小写，不会改变浏览器指纹。",
   "Profile filters and saved views": "配置筛选和已保存视图",
+  "Jump to running profile ({count})": "跳转到运行中的配置文件 ({count})",
   "All groups": "所有分组",
   "Ungrouped": "未分组",
   "Add tag filter": "添加标签筛选",
